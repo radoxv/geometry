@@ -1,0 +1,145 @@
+drift = "0.3"
+id = "geometry-geo"
+intent = "Verify explicit-axis WGS 84 CRS transforms (CRS84, EPSG:4326, EPSG:3857 with pole rejection, WGS 84 UTM Kruger, EPSG:4978 ECEF, local ENU), WGS 84 ellipsoidal and spherical geodesics, antimeridian-aware GeoBounds containment/intersection/splitting, bounded RFC 7946 GeoJSON subset parsing/encoding via codec.json with malformed-ring and limit rejection, and Hilbert/Morton CRS-checked SpatialIndex across the antimeridian in module geometry.geo."
+
+[use]
+profile = "geometry-api@1"
+
+[scope]
+surface = "geometry.geo"
+writes = ["index", "dst"]
+reads = ["index", "dst"]
+indirect = "none"
+
+[bind]
+code = [
+  "geo/crs.v", "geo/bounds.v", "geo/geojson.v", "geo/spatial_index.v", "geo/geo_test.v",
+  "geo/geo_laws_test.v",
+]
+
+[cases.crs-axis-order-swap-crs84-vs-epsg4326]
+at = ["unit"]
+writes = []
+when.operation = "crs_axis_swap"
+when.samples = [12.4964, 41.9028]
+then.ok = true
+then.error_code = ""
+then.int_output = 4326
+then.text_output = "41.9028,12.4964|12.4964,41.9028|crs84_epsg=0"
+
+[cases.crs-web-mercator-rome-golden-forward-and-roundtrip]
+at = ["unit"]
+writes = []
+when.operation = "crs_web_mercator_golden"
+when.samples = [12.4964, 41.9028]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "1391092.885,5146430.457"
+
+[cases.crs-web-mercator-pole-rejected]
+at = ["unit"]
+writes = []
+when.operation = "crs_web_mercator_pole"
+when.samples = [0.0, 89.0]
+then.ok = false
+then.error_code = "181003"
+then.category = "invalid_input"
+
+[cases.crs-utm-kruger-and-ecef-golden-vectors]
+at = ["unit"]
+writes = []
+when.operation = "crs_utm_ecef_golden"
+when.samples = [12.4964, 41.9028, 100.0]
+when.samples_b = [151.2093, -33.8688]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "292335.313,4642015.500|334368.634,6250948.345|4641659.650,1028725.196,4237641.336"
+
+[cases.geodesic-wgs84-ellipsoid-vs-sphere-golden]
+at = ["unit"]
+writes = []
+when.operation = "geodesic_golden"
+when.samples = [12.4964, 41.9028, 2.3522, 48.8566]
+then.ok = true
+then.error_code = ""
+then.text_output = "10001965.729|1106600.877|1105281.675"
+
+[cases.geodesic-unset-model-rejected]
+at = ["unit"]
+writes = []
+when.operation = "geodesic_unset_model"
+when.samples = [0.0, 0.0, 1.0, 1.0]
+then.ok = false
+then.error_code = "181005"
+then.category = "invalid_input"
+
+[cases.geobounds-antimeridian-contains-intersects-and-split]
+at = ["unit"]
+writes = []
+when.operation = "geobounds_antimeridian"
+when.samples = [-20.0, 20.0, 170.0, -170.0]
+when.samples_b = [178.44, -18.14, -175.0, 5.0, 0.0, 0.0]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "wrap=1|in_pos=1|in_neg=1|out_zero=0|split=170.0..180.0,-180.0..-170.0|overlap=1"
+
+[cases.geojson-parse-and-roundtrip-encode]
+at = ["unit"]
+writes = ["dst"]
+when.operation = "geojson_roundtrip"
+when.text_arg = "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"id\":\"f1\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[12.4964,41.9028]},\"properties\":{\"city\":\"Rome\"}},{\"type\":\"Feature\",\"geometry\":{\"type\":\"LineString\",\"coordinates\":[[0,0],[1,1]]},\"properties\":{\"n\":2}},{\"type\":\"Feature\",\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[4,0],[4,4],[0,4],[0,0]],[[1,1],[2,1],[2,2],[1,2],[1,1]]]},\"properties\":{}}]}"
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.bool_output = true
+then.text_output = "point|line_string|polygon|rings=2"
+
+[cases.geojson-unclosed-polygon-ring-rejected]
+at = ["unit"]
+writes = []
+when.operation = "geojson_parse_error"
+when.text_arg = "{\"type\":\"Feature\",\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[1,0],[1,1],[0,1]]]},\"properties\":{}}"
+then.ok = false
+then.error_code = "181006"
+then.category = "invalid_input"
+
+[cases.geojson-max-features-limit-rejected]
+at = ["unit"]
+writes = []
+when.operation = "geojson_limit_rejected"
+when.int_limit = 1
+when.text_arg = "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[0,0]},\"properties\":{}},{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[1,1]},\"properties\":{}}]}"
+then.ok = false
+then.error_code = "181007"
+then.category = "limit_exceeded"
+
+[cases.geojson-encode-undersized-dst-atomic-rejected]
+at = ["unit"]
+writes = []
+when.operation = "geojson_encode_small_dst"
+when.int_limit = 8
+then.ok = false
+then.error_code = "181008"
+then.category = "limit_exceeded"
+then.bool_output = true
+
+[cases.spatial-index-hilbert-antimeridian-exact-recall]
+at = ["unit"]
+writes = ["index", "dst"]
+when.operation = "geo_spatial_index_antimeridian"
+when.samples = [-10.0, 10.0, 175.0, -175.0]
+when.samples_b = [-5.0, 5.0, 178.0, -178.0]
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.bool_output = true
+then.text_output = "hilbert_rt=1|hits=101,102"
+
+[approval]
+behavior_ref = "dr2b:18b98e114884"
+assurance_ref = "dr2a:cd121f83dfba"
+by = "Lukasz Radkiewicz"
+at = 2026-12-12T17:41:23Z

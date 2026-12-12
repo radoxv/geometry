@@ -1,0 +1,462 @@
+module main
+
+import base.errors
+import drift_v
+import geometry
+import kernels.units
+import math
+import x.json2
+
+fn decode_f64_any(any_val json2.Any) !f64 {
+	match any_val {
+		f64 { return any_val }
+		i64 { return f64(any_val) }
+		int { return f64(any_val) }
+		else { return error('value is not numeric') }
+	}
+}
+
+fn decode_f64_samples(any_val json2.Any) ![]f64 {
+	arr := any_val as []json2.Any
+	mut out := []f64{cap: arr.len}
+	for item in arr {
+		match item {
+			f64 { out << item }
+			i64 { out << f64(item) }
+			int { out << f64(item) }
+			else { return error('sample item is not numeric') }
+		}
+	}
+	return out
+}
+
+fn orient_label(o geometry.Orientation) string {
+	return match o {
+		.unset { 'unset' }
+		.clockwise { 'clockwise' }
+		.collinear { 'collinear' }
+		.counter_clockwise { 'counter_clockwise' }
+	}
+}
+
+fn circle_label(r geometry.CircleRelation) string {
+	return match r {
+		.unset { 'unset' }
+		.inside { 'inside' }
+		.on_boundary { 'on_boundary' }
+		.outside { 'outside' }
+	}
+}
+
+fn loc_label(l geometry.PointLocation) string {
+	return match l {
+		.unset { 'unset' }
+		.outside { 'outside' }
+		.on_boundary { 'on_boundary' }
+		.inside { 'inside' }
+	}
+}
+
+fn sort_ints(mut a []int) {
+	for i := 1; i < a.len; i++ {
+		key := a[i]
+		mut j := i - 1
+		for j >= 0 && a[j] > key {
+			a[j + 1] = a[j]
+			j--
+		}
+		a[j + 1] = key
+	}
+}
+
+fn run_geometry_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
+	op := ctx.when_str(case_id, 'operation')!
+	m := units.unit_meter()
+	mm := units.unit_millimeter()
+	km := units.unit_kilometer()
+
+	mut ok := true
+	mut err_code := ''
+	mut category := ''
+	mut int_out := i64(0)
+	mut bool_out := false
+	mut text_out := ''
+	mut observed_writes := []string{cap: 2}
+	mut index_before := 'none'
+	mut index_after := 'none'
+	mut dst_before := 'none'
+	mut dst_after := 'none'
+	defer {
+		unsafe {
+			if ctx.in_mutation && observed_writes.cap > 0 {
+				observed_writes.free()
+			}
+			if index_before != 'none' {
+				index_before.free()
+			}
+			if index_after != 'none' {
+				index_after.free()
+			}
+			if dst_before != 'none' {
+				dst_before.free()
+			}
+			if dst_after != 'none' {
+				dst_after.free()
+			}
+		}
+	}
+
+	match op {
+		'point_hypot_distance' {
+			s := decode_f64_samples(ctx.when_any(case_id, 'samples')!)!
+			scale := decode_f64_any(ctx.when_any(case_id, 'float_input')!)!
+			defer {
+				unsafe { s.free() }
+			}
+			a := geometry.new_point2(s[0], s[1], m)!
+			b := geometry.new_point2(s[2], s[3], m)!
+			d := a.distance(b)!
+			a_big := geometry.new_point2(s[0] * scale, s[1] * scale, m)!
+			b_big := geometry.new_point2(s[2] * scale, s[3] * scale, m)!
+			d_big := a_big.distance(b_big)!
+			b_km := b.convert(km)!
+			a_km := a.convert(km)!
+			d_km := a_km.distance(b_km)!
+			bool_out = math.is_finite(d_big.value())
+			text_out = '${d.value():.3f}|${d_big.value():.3e}|${d_km.value():.3f}'
+		}
+		'point_unit_mismatch' {
+			s := decode_f64_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { s.free() }
+			}
+			a := geometry.new_point2(s[0], s[1], m)!
+			b := geometry.new_point2(s[2], s[3], mm)!
+			if _ := a.distance(b) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'bounds_ops' {
+			sa := decode_f64_samples(ctx.when_any(case_id, 'samples')!)!
+			sb := decode_f64_samples(ctx.when_any(case_id, 'samples_b')!)!
+			defer {
+				unsafe {
+					sa.free()
+					sb.free()
+				}
+			}
+			ba := geometry.new_bounds2(sa[0], sa[1], sa[2], sa[3], m)!
+			bb := geometry.new_bounds2(sb[0], sb[1], sb[2], sb[3], m)!
+			ov := ba.intersects(bb)!
+			inter, has_inter := ba.intersection(bb)!
+			area := ba.area()!
+			bool_out = ov && has_inter && area.unit().dimension().length == 2
+			text_out = '${inter.min_x():.1f},${inter.min_y():.1f},${inter.max_x():.1f},${inter.max_y():.1f}|area=${area.value():.3f}'
+		}
+		'bounds_inverted' {
+			s := decode_f64_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { s.free() }
+			}
+			if _ := geometry.new_bounds2(s[0], s[1], s[2], s[3], m) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'orient2d_shewchuk' {
+			s := decode_f64_samples(ctx.when_any(case_id, 'samples')!)!
+			eps := decode_f64_any(ctx.when_any(case_id, 'float_input')!)!
+			defer {
+				unsafe { s.free() }
+			}
+			a := geometry.new_point2(s[0], s[1], m)!
+			b := geometry.new_point2(s[2], s[3], m)!
+			c := geometry.new_point2(s[4], s[5], m)!
+			c_up := geometry.new_point2(s[4], s[5] + eps, m)!
+			o0 := geometry.orient2d(a, b, c)!
+			o1 := geometry.orient2d(a, b, c_up)!
+			o2 := geometry.orient2d(a, c_up, b)!
+			text_out = '${orient_label(o0)}|${orient_label(o1)}|${orient_label(o2)}'
+		}
+		'incircle_shewchuk' {
+			sa := decode_f64_samples(ctx.when_any(case_id, 'samples')!)!
+			sb := decode_f64_samples(ctx.when_any(case_id, 'samples_b')!)!
+			defer {
+				unsafe {
+					sa.free()
+					sb.free()
+				}
+			}
+			a := geometry.new_point2(sa[0], sa[1], m)!
+			b := geometry.new_point2(sa[2], sa[3], m)!
+			c := geometry.new_point2(sa[4], sa[5], m)!
+			d0 := geometry.new_point2(sb[0], sb[1], m)!
+			d1 := geometry.new_point2(sb[2], sb[3], m)!
+			d2 := geometry.new_point2(sb[4], sb[5], m)!
+			r0 := geometry.incircle(a, b, c, d0)!
+			r0_perm := geometry.incircle(c, b, a, d0)!
+			r1 := geometry.incircle(a, b, c, d1)!
+			r2 := geometry.incircle(a, b, c, d2)!
+			bool_out = r0 == r0_perm
+			text_out = '${circle_label(r0)}|${circle_label(r1)}|${circle_label(r2)}'
+		}
+		'incircle_collinear' {
+			s := decode_f64_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { s.free() }
+			}
+			a := geometry.new_point2(s[0], s[1], m)!
+			b := geometry.new_point2(s[2], s[3], m)!
+			c := geometry.new_point2(s[4], s[5], m)!
+			d := geometry.new_point2(s[6], s[7], m)!
+			if _ := geometry.incircle(a, b, c, d) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'segment_and_polygon' {
+			s := decode_f64_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { s.free() }
+			}
+			p0 := geometry.new_point2(s[0], s[1], m)!
+			p1 := geometry.new_point2(s[2], s[3], m)!
+			p2 := geometry.new_point2(s[4], s[5], m)!
+			p3 := geometry.new_point2(s[6], s[7], m)!
+			d1 := geometry.new_segment2(p0, p2)!
+			d2 := geometry.new_segment2(p1, p3)!
+			si := geometry.segment_intersection(d1, d2)!
+			ip := si.point() or { return error('expected proper crossing point') }
+			verts := [p0, p1, p2, p3]
+			defer {
+				unsafe { verts.free() }
+			}
+			mut poly := geometry.new_polygon2(verts)!
+			defer {
+				poly.destroy()
+			}
+			in_loc := poly.contains_point(ip)!
+			bd_loc := poly.contains_point(geometry.new_point2(2.0, 0.0, m)!)!
+			out_loc := poly.contains_point(geometry.new_point2(5.0, 5.0, m)!)!
+			area := poly.area()!
+			wind := poly.winding()!
+			hull_pts := [p0, p1, p2, p3, ip]
+			defer {
+				unsafe { hull_pts.free() }
+			}
+			mut hull := geometry.convex_hull(hull_pts)!
+			defer {
+				hull.destroy()
+			}
+			bool_out = si.kind() == .proper && wind == .counter_clockwise
+			text_out = 'proper(${ip.x():.3f},${ip.y():.3f})|${loc_label(in_loc)}|${loc_label(bd_loc)}|${loc_label(out_loc)}|area=${area.value():.3f}|ccw|hull=${hull.len()}'
+		}
+		'grid_negative_coords' {
+			cs := decode_f64_any(ctx.when_any(case_id, 'float_input')!)!
+			q := decode_f64_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { q.free() }
+			}
+			mut g := geometry.new_grid[int](geometry.GridConfig{
+				cell_size:       cs
+				unit:            m
+				max_items:       16
+				bucket_count:    16
+				max_item_cells:  32
+				max_query_cells: 64
+			})!
+			defer {
+				g.destroy()
+			}
+			mut dst := []geometry.GridHit[int]{len: 8}
+			defer {
+				unsafe { dst.free() }
+			}
+			index_before = 'len=${g.len()}'
+			dst_before = 'id0=${dst[0].item}'
+			g.insert(geometry.new_bounds2(-2.2, -1.5, -1.8, -0.5, m)!, 10)!
+			g.insert(geometry.new_bounds2(-1.5, -0.8, -0.2, -0.1, m)!, 20)!
+			g.insert(geometry.new_bounds2(0.1, 0.1, 0.8, 0.8, m)!, 30)!
+			n := g.query_into(geometry.new_bounds2(q[0], q[1], q[2], q[3], m)!, mut dst)!
+			mut ids := []int{cap: n}
+			defer {
+				unsafe { ids.free() }
+			}
+			for i := 0; i < n; i++ {
+				ids << dst[i].item
+			}
+			sort_ints(mut ids)
+			int_out = i64(n)
+			text_out = '${ids[0]},${ids[1]}'
+			index_after = 'len=${g.len()}'
+			dst_after = 'id0=${dst[0].item}'
+		}
+		'grid_limit_rejected' {
+			lim := int(ctx.when_int(case_id, 'int_limit')!)
+			mut g := geometry.new_grid[int](geometry.GridConfig{
+				cell_size:       1.0
+				unit:            m
+				max_items:       lim
+				bucket_count:    8
+				max_item_cells:  16
+				max_query_cells: 16
+			})!
+			defer {
+				g.destroy()
+			}
+			g.insert(geometry.new_bounds2(0.0, 0.0, 0.5, 0.5, m)!, 1)!
+			index_before = 'len=${g.len()}'
+			if _ := g.insert(geometry.new_bounds2(1.0, 1.0, 1.5, 1.5, m)!, 2) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			int_out = i64(g.len())
+			index_after = 'len=${g.len()}'
+		}
+		'rtree_invariants_and_knn' {
+			count := int(ctx.when_int(case_id, 'int_input')!)
+			k := int(ctx.when_int(case_id, 'int_arg')!)
+			cfg := geometry.RTreeConfig{
+				unit:        m
+				max_entries: 4
+				max_items:   32
+			}
+			mut rt := geometry.new_rtree[int](cfg)!
+			defer {
+				rt.destroy()
+			}
+			mut items := []geometry.RTreeItem[int]{cap: count}
+			defer {
+				unsafe { items.free() }
+			}
+			mut dst := []geometry.NearestHit[int]{len: k}
+			defer {
+				unsafe { dst.free() }
+			}
+			index_before = 'len=${rt.len()}'
+			dst_before = 'item0=${dst[0].item}'
+			for i := 0; i < count; i++ {
+				x0 := f64(i) * 2.0
+				b := geometry.new_bounds2(x0, 0.0, x0 + 1.0, 1.0, m)!
+				rt.insert(b, i + 1)!
+				items << geometry.RTreeItem[int]{
+					bounds: b
+					item:   i + 1
+				}
+			}
+			rt.verify_invariants()!
+			mut bulk := geometry.bulk_load_rtree[int](cfg, items)!
+			defer {
+				bulk.destroy()
+			}
+			bulk.verify_invariants()!
+			n := rt.nearest_into(geometry.new_point2(0.5, 0.5, m)!, k, mut dst)!
+			bool_out = rt.len() == count && bulk.len() == count
+			int_out = i64(n)
+			text_out = 'knn=${dst[0].item},${dst[1].item}|d0=${dst[0].distance:.3f}|d1=${dst[1].distance:.3f}'
+			index_after = 'len=${rt.len()}'
+			dst_after = 'item0=${dst[0].item}'
+		}
+		'zero_value_point_distance' {
+			z := geometry.Point2{}
+			p := geometry.new_point2(1.0, 2.0, m)!
+			if _ := z.distance(p) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		else {
+			return error('unsupported operation: ${op}')
+		}
+	}
+
+	if index_before != index_after {
+		observed_writes << 'index'
+	}
+	if dst_before != dst_after {
+		observed_writes << 'dst'
+	}
+
+	mut idx_frame := map[string]json2.Any{}
+	idx_frame['before'] = json2.Any(index_before)
+	idx_frame['after'] = json2.Any(index_after)
+	mut dst_frame := map[string]json2.Any{}
+	dst_frame['before'] = json2.Any(dst_before)
+	dst_frame['after'] = json2.Any(dst_after)
+	mut frame_map := map[string]json2.Any{}
+	frame_map['index'] = json2.Any(idx_frame)
+	frame_map['dst'] = json2.Any(dst_frame)
+	frame_json := json2.Any(frame_map).json_str()
+	defer {
+		unsafe { frame_json.free() }
+	}
+	ctx.check_frame(case_id, frame_json)!
+
+	mut obs_map := map[string]json2.Any{}
+	obs_map['ok'] = json2.Any(ok)
+	obs_map['error_code'] = json2.Any(err_code)
+	obs_map['category'] = json2.Any(category)
+	obs_map['int_output'] = json2.Any(int_out)
+	obs_map['bool_output'] = json2.Any(bool_out)
+	obs_map['text_output'] = json2.Any(text_out)
+	obs := json2.Any(obs_map).json_str()
+	defer {
+		unsafe {
+			obs.free()
+			if err_code != '' {
+				err_code.free()
+			}
+			if text_out != '' {
+				text_out.free()
+			}
+		}
+	}
+	ctx.check_projection(case_id, obs)!
+	if !ctx.in_mutation {
+		payload := json2.decode[json2.Any](obs)!
+		ctx.record_observation_with_writes(case_id, payload, observed_writes)
+	}
+}
+
+fn test_geometry_core_contract() ! {
+	cases := [
+		'point-hypot-distance-and-unit-convert',
+		'point-unit-mismatch-rejected',
+		'bounds-overlap-intersection-and-area',
+		'bounds-inverted-min-gt-max-rejected',
+		'orient2d-near-collinear-shewchuk-exact',
+		'incircle-exact-cocircular-and-permutation-invariance',
+		'incircle-collinear-triangle-rejected',
+		'segment-crossing-polygon-winding-and-hull',
+		'grid-negative-coordinates-spatial-hashing',
+		'grid-max-items-limit-atomic-rejected',
+		'rtree-containment-morton-bulk-and-knn',
+		'zero-value-point-fail-closed',
+	]
+	outcome := drift_v.run_drift_case(drift_v.RunOptions{
+		contract: 'geometry-core'
+		test:     'tools.drift.tests.geometry_core_drift_test#test_geometry_core_contract'
+		cases:    cases
+	}, fn (mut ctx drift_v.DriftContext) ! {
+		for cid in ctx.cases {
+			run_geometry_core_case(mut ctx, cid)!
+		}
+	})!
+	assert outcome == 'passed'
+}

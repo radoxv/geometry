@@ -1,0 +1,143 @@
+drift = "0.3"
+id = "geometry-spatial"
+intent = "Verify 0-heap FrameId validation and atomic name_into, Hamilton right-handed unit Quaternion normalization/rotation/SLERP/antipodal equivalence, SO(3) Rotation orthogonality and reflection rejection, Quaternion-Rotation-Euler REP-103 round-trips, frame-tagged Pose unit conversion, non-commuting SE(3) Transform composition/inverse/chain/apply_pose with strict frame and unit compatibility checks, and zero-value fail-closed behaviour in module geometry.spatial."
+
+[use]
+profile = "geometry-api@1"
+
+[scope]
+surface = "geometry.spatial"
+writes = ["dst"]
+reads = ["dst"]
+indirect = "none"
+
+[bind]
+code = [
+  "spatial/spatial.v", "spatial/rotation.v", "spatial/pose.v", "spatial/spatial_test.v",
+  "spatial/spatial_laws_test.v",
+]
+
+[cases.frame-id-valid-name-into]
+at = ["unit"]
+writes = ["dst"]
+when.operation = "frame_id_name_into"
+when.text_arg = "robot/base_link"
+then.ok = true
+then.error_code = ""
+then.int_output = 15
+then.text_output = "robot/base_link"
+
+[cases.frame-id-undersized-dst-atomic-rejected]
+at = ["unit"]
+writes = []
+when.operation = "frame_id_small_dst"
+when.text_arg = "robot/base_link"
+when.int_limit = 4
+then.ok = false
+then.error_code = "182012"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.frame-id-invalid-name-rejected]
+at = ["unit"]
+writes = []
+when.operation = "frame_id_invalid"
+when.text_arg = "bad frame"
+then.ok = false
+then.error_code = "182001"
+then.category = "invalid_input"
+
+[cases.quaternion-zero-norm-rejected]
+at = ["unit"]
+writes = []
+when.operation = "quaternion_zero_norm"
+when.samples = [0.0, 0.0, 0.0, 0.0]
+then.ok = false
+then.error_code = "182008"
+then.category = "invalid_input"
+
+[cases.quaternion-hamilton-rot90-antipodal-and-slerp]
+at = ["unit"]
+writes = []
+when.operation = "quaternion_rot_slerp"
+when.samples = [1.0, 0.0, 0.0]
+when.float_input = 0.5
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "0.000,1.000,0.000|slerp=0.707,0.707,0.000|ang=0.000"
+
+[cases.rotation-reflection-det-minus-one-rejected]
+at = ["unit"]
+writes = []
+when.operation = "rotation_reflection"
+when.samples = [-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+when.float_input = 0.000001
+then.ok = false
+then.error_code = "182010"
+then.category = "invalid_input"
+
+[cases.quaternion-rotation-shepperd-pi-and-euler-zyx-vector]
+at = ["unit"]
+writes = []
+when.operation = "rotation_shepperd_and_euler"
+when.samples = [0.3, -0.4, 0.5]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "0.300,-0.400,0.500|pi_rot=-1.000,0.000,0.000"
+
+[cases.pose-explicit-frame-unit-convert-m-to-mm]
+at = ["unit"]
+writes = []
+when.operation = "pose_convert_unit"
+when.text_arg = "world"
+when.samples = [1.5, -2.0, 0.25]
+then.ok = true
+then.error_code = ""
+then.text_output = "world|1500.000,-2000.000,250.000"
+
+[cases.transform-noncommuting-compose-inverse-and-apply-pose]
+at = ["unit"]
+writes = []
+when.operation = "transform_noncommuting"
+when.samples = [1.0, 2.0, 3.0, 4.0, 0.0, 0.0]
+when.samples_b = [0.0, 1.0, 2.0]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "3.000,6.000,4.000|inv_id=1"
+
+[cases.transform-chain-composition]
+at = ["unit"]
+writes = []
+when.operation = "transform_chain"
+when.samples = [1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "1.000,2.000,3.000"
+
+[cases.transform-frame-mismatch-rejected]
+at = ["unit"]
+writes = []
+when.operation = "transform_frame_mismatch"
+when.text_arg = "base_a"
+when.text_secondary = "base_b"
+then.ok = false
+then.error_code = "182002"
+then.category = "invalid_input"
+
+[cases.transform-unit-mismatch-rejected]
+at = ["unit"]
+writes = []
+when.operation = "transform_unit_mismatch"
+then.ok = false
+then.error_code = "182003"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:7163b09a0e3e"
+assurance_ref = "dr2a:ae98314986e2"
+by = "Lukasz Radkiewicz"
+at = 2026-12-12T17:41:23Z

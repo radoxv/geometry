@@ -1,0 +1,145 @@
+drift = "0.3"
+id = "geometry-core"
+intent = "Verify explicit-unit Point2/Point3 hypot distance and unit-mismatch rejection, Bounds2 min<=max validation and closed overlap/intersection, Shewchuk exact orient2d and incircle predicates near degeneracies, segment intersection and OGC Polygon2/convex_hull, negative-coordinate spatial-hashing Grid with atomic limits, 2D RTree parent-MBR containment invariant with Morton bulk loading and exact k-NN, and zero-value fail-closed behaviour in root module geometry."
+
+[use]
+profile = "geometry-api@1"
+
+[scope]
+surface = "geometry"
+writes = ["index", "dst"]
+reads = ["index", "dst"]
+indirect = "none"
+
+[bind]
+code = [
+  "geometry.v", "predicates.v", "bounds.v", "polygon.v", "grid.v", "rtree.v", "geometry_test.v",
+  "geometry_laws_test.v",
+]
+
+[cases.point-hypot-distance-and-unit-convert]
+at = ["unit"]
+writes = []
+when.operation = "point_hypot_distance"
+when.samples = [0.0, 0.0, 3.0, 4.0]
+when.float_input = 1e+150
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "5.000|5.000e+150|0.005"
+
+[cases.point-unit-mismatch-rejected]
+at = ["unit"]
+writes = []
+when.operation = "point_unit_mismatch"
+when.samples = [1.0, 2.0, 3.0, 4.0]
+then.ok = false
+then.error_code = "180002"
+then.category = "invalid_input"
+
+[cases.bounds-overlap-intersection-and-area]
+at = ["unit"]
+writes = []
+when.operation = "bounds_ops"
+when.samples = [0.0, 0.0, 3.0, 2.0]
+when.samples_b = [1.0, 1.0, 4.0, 3.0]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "1.0,1.0,3.0,2.0|area=6.000"
+
+[cases.bounds-inverted-min-gt-max-rejected]
+at = ["unit"]
+writes = []
+when.operation = "bounds_inverted"
+when.samples = [5.0, 0.0, 2.0, 4.0]
+then.ok = false
+then.error_code = "180003"
+then.category = "invalid_input"
+
+[cases.orient2d-near-collinear-shewchuk-exact]
+at = ["unit"]
+writes = []
+when.operation = "orient2d_shewchuk"
+when.samples = [0.0, 0.0, 1000000000000.0, 1000000000000.0, 1000000000001.0, 1000000000001.0]
+when.float_input = 0.001
+then.ok = true
+then.error_code = ""
+then.text_output = "collinear|counter_clockwise|clockwise"
+
+[cases.incircle-exact-cocircular-and-permutation-invariance]
+at = ["unit"]
+writes = []
+when.operation = "incircle_shewchuk"
+when.samples = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0]
+when.samples_b = [0.0, 1.0, 0.5, 0.5, 2.0, 0.0]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "on_boundary|inside|outside"
+
+[cases.incircle-collinear-triangle-rejected]
+at = ["unit"]
+writes = []
+when.operation = "incircle_collinear"
+when.samples = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 0.5, 0.0]
+then.ok = false
+then.error_code = "180006"
+then.category = "invalid_input"
+
+[cases.segment-crossing-polygon-winding-and-hull]
+at = ["unit"]
+writes = []
+when.operation = "segment_and_polygon"
+when.samples = [0.0, 0.0, 4.0, 0.0, 4.0, 3.0, 0.0, 3.0]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "proper(2.000,1.500)|inside|on_boundary|outside|area=12.000|ccw|hull=4"
+
+[cases.grid-negative-coordinates-spatial-hashing]
+at = ["unit"]
+writes = ["index", "dst"]
+when.operation = "grid_negative_coords"
+when.float_input = 1.0
+when.samples = [-2.5, -1.8, -1.2, -0.3]
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.text_output = "10,20"
+
+[cases.grid-max-items-limit-atomic-rejected]
+at = ["unit"]
+writes = []
+when.operation = "grid_limit_rejected"
+when.int_limit = 1
+then.ok = false
+then.error_code = "180007"
+then.category = "limit_exceeded"
+then.int_output = 1
+
+[cases.rtree-containment-morton-bulk-and-knn]
+at = ["unit"]
+writes = ["index", "dst"]
+when.operation = "rtree_invariants_and_knn"
+when.int_input = 12
+when.int_arg = 2
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.int_output = 2
+then.text_output = "knn=1,2|d0=0.000|d1=1.000"
+
+[cases.zero-value-point-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "zero_value_point_distance"
+then.ok = false
+then.error_code = "180004"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:7e6cb2229732"
+assurance_ref = "dr2a:6afe9b0e4d2f"
+by = "Lukasz Radkiewicz"
+at = 2026-12-12T17:41:23Z
