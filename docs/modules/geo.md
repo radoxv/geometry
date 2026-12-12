@@ -74,9 +74,10 @@ on `codec.json`, and a native degree-domain Hilbert/Morton `SpatialIndex[T]`.
 - `enum GeometryKind { unset, point, multi_point, line_string, polygon }`
 - `enum PropertyKind { unset, null_val, bool_val, i64_val, f64_val, string_val }`
 - Single-owner containers (idempotent `destroy()`) and accessors/builders:
-  - `GeoGeometry`: `new_geo_point_geometry`, `new_geo_line_string_geometry`,
-    `new_geo_polygon_geometry`, `is_valid()`, `kind()`, `crs()`, `coord_count()`,
-    `coords_view()`, `ring_count()`, `ring_view(index)`, `destroy()`.
+  - `GeoGeometry`: `new_geo_point_geometry`, `new_geo_multi_point_geometry`,
+    `new_geo_line_string_geometry`, `new_geo_polygon_geometry`, `is_valid()`,
+    `kind()`, `crs()`, `coord_count()`, `coords_view()`, `ring_count()`,
+    `ring_view(index)`, `destroy()`.
   - `FeatureProperty`: `new_property_string`, `new_property_i64`,
     `new_property_f64`, `new_property_bool`, `is_valid()`, `key()`, `kind()`,
     `as_bool()`, `as_i64()`, `as_f64()`, `as_string()`, `destroy()`.
@@ -91,21 +92,22 @@ on `codec.json`, and a native degree-domain Hilbert/Morton `SpatialIndex[T]`.
   without `os.stat`, probing one extra byte so oversize files fail with
   `err_limit_exceeded` rather than parsing a truncated prefix).
 - `encode_geojson_into(fc &FeatureCollection, mut dst []u8, limits GeoJsonLimits, esc cjson.EscapePolicy) !int`
-  (two-pass measure + write via `codec.json.Encoder`; `dst` untouched on error).
+  (encodes into a bounded scratch `codec.json.OwnedEncoder` and copies into `dst`
+  only after validating size and member limits; `dst` untouched on error).
 
 ### Geographic `SpatialIndex[T]` (`geo/spatial_index.v`)
 - `enum IndexOrder { unset, hilbert, morton }`
 - `hilbert2(x u32, y u32, order u8) !u64`, `unhilbert2(code u64, order u8) !(u32, u32)` (`order in 1..16`).
 - `SpatialIndexConfig { crs Crs, max_entries int, max_items int, order IndexOrder }` with `validate() !`.
-- Native degree-domain R-tree pre-sized with checked capacity for up to
-  `2 * cfg.max_items` physical split halves (no fake length units; antimeridian
-  splits never fail mid-insert).
+- Native degree-domain R-tree with checked capacity for up to `2 * cfg.max_items`
+  physical split halves and grow-on-demand node/slot buffers (no fake length
+  units; antimeridian splits never fail mid-insert).
 - `new_spatial_index[T](cfg SpatialIndexConfig) !SpatialIndex[T]`,
   `bulk_load_spatial_index[T](cfg SpatialIndexConfig, items []SpatialIndexItem[T]) !SpatialIndex[T]`.
 - `insert(bounds GeoBounds, item T) !`, `count_query(query GeoBounds) !int`,
-  `query_into(query GeoBounds, mut dst []SpatialIndexHit[T]) !int` — validates
-  exact CRS tag match, extracts semantic `(lon, lat)` per `crs.axis_order()`,
-  splits antimeridian-crossing items/queries transparently, handles `-180°/+180°`
-  seam equivalence, deduplicates hits by logical insertion ID, and leaves `dst`
-  untouched on error.
+  `query_into(query GeoBounds, mut dst []SpatialIndexHit[T]) !int`,
+  `verify_invariants() !` — validates exact CRS tag match, extracts semantic
+  `(lon, lat)` per `crs.axis_order()`, splits antimeridian-crossing items and
+  queries transparently, handles `-180°/+180°` seam equivalence, deduplicates
+  hits by logical insertion ID, and leaves `dst` untouched on error.
 - `len()`, `crs()`, `clear()`, `destroy()`.

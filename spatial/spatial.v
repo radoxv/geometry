@@ -23,8 +23,6 @@ pub const err_buffer_too_small = 182012
 // max_frame_id_len is the maximum ASCII byte length of a 0-heap FrameId.
 pub const max_frame_id_len = 63
 
-const err_stub_unimplemented = errors.Code.internal.int()
-
 // EulerOrder selects the intrinsic rotation axis order for Euler angle conversions (radians).
 // In all orders: roll rotates about X (R_x), pitch about Y (R_y), yaw about Z (R_z).
 // - .zyx_intrinsic (ROS2 REP-103): R = R_z(yaw) * R_y(pitch) * R_x(roll) (fixed-axis XYZ extrinsic).
@@ -66,8 +64,25 @@ pub struct FrameId {
 
 // new_frame_id constructs a validated 0-heap FrameId from name (1..63 ASCII bytes in [A-Za-z0-9_./:-]).
 pub fn new_frame_id(name string) !FrameId {
-	_ = name
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if name == '' || name.len > max_frame_id_len {
+		return errors.new_literal(err_invalid_frame, .invalid_input, 'frame id length must be in 1..63')
+	}
+	mut buf := [64]u8{}
+	for i := 0; i < name.len; i++ {
+		b := name[i]
+		is_alpha := (b >= `A` && b <= `Z`) || (b >= `a` && b <= `z`)
+		is_digit := b >= `0` && b <= `9`
+		is_sym := b == `_` || b == `.` || b == `/` || b == `:` || b == `-`
+		if !is_alpha && !is_digit && !is_sym {
+			return errors.new_literal(err_invalid_frame, .invalid_input, 'frame id contains invalid byte')
+		}
+		buf[i] = b
+	}
+	return FrameId{
+		buf:   buf
+		n:     u8(name.len)
+		valid: true
+	}
 }
 
 // is_valid reports whether f was validly constructed via new_frame_id.

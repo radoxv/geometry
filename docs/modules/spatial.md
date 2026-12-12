@@ -54,7 +54,7 @@ and SE(3) rigid transforms with strict frame and unit compatibility checks.
 ### `Quaternion` & `Rotation` (`spatial/rotation.v`)
 - `Quaternion` (0-heap value):
   - `quaternion_identity() Quaternion`
-  - `quaternion_normalize(w, x, y, z f64) !Quaternion` (scaled `norm_l2`, rejects 0/subnormal/non-finite)
+  - `quaternion_normalize(w, x, y, z f64) !Quaternion` (overflow/underflow-safe scaled `math.hypot`, rejects 0/subnormal/non-finite)
   - `new_unit_quaternion(w, x, y, z, norm_tol f64) !Quaternion` (rejects `|norm - 1| > norm_tol`)
   - `quaternion_from_axis_angle(ax, ay, az, angle_rad f64) !Quaternion`
   - `quaternion_from_euler(roll, pitch, yaw f64, order EulerOrder) !Quaternion`

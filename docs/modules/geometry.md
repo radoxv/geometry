@@ -30,7 +30,7 @@ explicit unit conversion.
   `distance(other) !units.Quantity` (overflow/underflow-safe `math.hypot`).
 - `Point3` (0-heap value): `new_point3(x, y, z, unit) !Point3`, `is_valid()`,
   `x()`, `y()`, `z()`, `unit()`, `convert(target) !Point3`,
-  `distance(other) !units.Quantity` (scaled L2 norm via `kernels.numeric.norm_l2`).
+  `distance(other) !units.Quantity` (overflow/underflow-safe 3-arg scaled `math.hypot`).
 - `Segment2` (0-heap value): `new_segment2(start, end) !Segment2` (rejects
   mismatched units and zero-length degenerate segments with `err_degenerate`),
   `start()`, `end()`, `unit()`, `length() !units.Quantity`, `bounds() !Bounds2`.

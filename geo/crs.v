@@ -6,6 +6,7 @@ module geo
 
 import base.errors
 import kernels.units
+import math
 
 // Local stable error codes for module geometry.geo (181000..181999).
 pub const err_invalid_crs = 181001
@@ -21,10 +22,46 @@ pub const err_convergence = 181010
 pub const err_overflow = 181011
 pub const err_out_of_bounds = 181012
 
-const err_stub_unimplemented = errors.Code.internal.int()
-
 // max_web_mercator_lat is the EPSG:3857 Web Mercator latitude limit in degrees (~85.05112877980659).
 pub const max_web_mercator_lat = 85.05112877980659
+
+const wgs84_a = 6378137.0
+const wgs84_f = 1.0 / 298.257223563
+const wgs84_b = wgs84_a * (1.0 - wgs84_f)
+const wgs84_e2 = 2.0 * wgs84_f - wgs84_f * wgs84_f
+const mean_earth_radius_m = 6371008.8
+const max_web_mercator_xy = wgs84_a * math.pi
+const deg_to_rad = math.pi / 180.0
+const rad_to_deg = 180.0 / math.pi
+
+@[inline]
+fn is_finite(x f64) bool {
+	return !math.is_nan(x) && !math.is_inf(x, 0)
+}
+
+@[inline]
+fn wrap_lon_rad(lam f64) f64 {
+	mut r := lam
+	for r > math.pi {
+		r -= 2.0 * math.pi
+	}
+	for r < -math.pi {
+		r += 2.0 * math.pi
+	}
+	return r
+}
+
+@[inline]
+fn wrap_lon_deg(lon f64) f64 {
+	mut r := lon
+	for r > 180.0 {
+		r -= 360.0
+	}
+	for r < -180.0 {
+		r += 360.0
+	}
+	return r
+}
 
 // AxisOrder identifies the explicit coordinate axis ordering of a Crs.
 // Zero value .unset fails closed.
@@ -137,8 +174,25 @@ pub fn crs_utm(zone int, hemisphere Hemisphere) !Crs {
 
 // crs_local_enu constructs a local tangent plane East-North-Up (meters) Crs anchored at geographic WGS 84 origin.
 pub fn crs_local_enu(origin GeoPoint) !Crs {
-	_ = origin
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if !origin.valid {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized origin point')
+	}
+	if !origin.crs_val.is_valid()
+		|| (origin.crs_val.k != .crs84 && origin.crs_val.k != .epsg4326) {
+		return errors.new_literal(err_invalid_crs, .invalid_input, 'local ENU origin requires geographic WGS 84 crs')
+	}
+	lon := if origin.crs_val.axis == .lon_lat { origin.v0 } else { origin.v1 }
+	lat := if origin.crs_val.axis == .lon_lat { origin.v1 } else { origin.v0 }
+	h := if origin.z_set { origin.v2 } else { 0.0 }
+	return Crs{
+		k:          .local_enu
+		axis:       .east_north
+		epsg:       0
+		origin_lon: lon
+		origin_lat: lat
+		origin_h:   h
+		valid:      true
+	}
 }
 
 // is_valid reports whether c is a validly constructed Crs.
@@ -172,12 +226,281 @@ pub fn (c Crs) equals(other Crs) bool {
 		&& c.origin_lat == other.origin_lat && c.origin_h == other.origin_h
 }
 
+fn geodetic_to_ecef(lon_deg f64, lat_deg f64, h f64) (f64, f64, f64) {
+	lon := lon_deg * deg_to_rad
+	lat := lat_deg * deg_to_rad
+	sin_lat := math.sin(lat)
+	cos_lat := math.cos(lat)
+	n := wgs84_a / math.sqrt(1.0 - wgs84_e2 * sin_lat * sin_lat)
+	x := (n + h) * cos_lat * math.cos(lon)
+	y := (n + h) * cos_lat * math.sin(lon)
+	z := (n * (1.0 - wgs84_e2) + h) * sin_lat
+	return x, y, z
+}
+
+fn ecef_to_geodetic(x f64, y f64, z f64) !(f64, f64, f64) {
+	p := math.hypot(x, y)
+	lon := math.atan2(y, x)
+	if p < 1e-12 {
+		lat := if z >= 0.0 { math.pi * 0.5 } else { -math.pi * 0.5 }
+		h := math.abs(z) - wgs84_b
+		return lon * rad_to_deg, lat * rad_to_deg, h
+	}
+	mut lat := math.atan2(z, p * (1.0 - wgs84_e2))
+	mut converged := false
+	for _ in 0 .. 32 {
+		sin_lat := math.sin(lat)
+		n := wgs84_a / math.sqrt(1.0 - wgs84_e2 * sin_lat * sin_lat)
+		next_lat := math.atan2(z + wgs84_e2 * n * sin_lat, p)
+		if math.abs(next_lat - lat) < 1e-14 {
+			lat = next_lat
+			converged = true
+			break
+		}
+		lat = next_lat
+	}
+	if !converged {
+		return errors.new_literal(err_convergence, .invalid_input, 'ECEF to geodetic conversion failed to converge')
+	}
+	sin_lat := math.sin(lat)
+	cos_lat := math.cos(lat)
+	n := wgs84_a / math.sqrt(1.0 - wgs84_e2 * sin_lat * sin_lat)
+	h := if math.abs(sin_lat) > math.abs(cos_lat) {
+		z / sin_lat - n * (1.0 - wgs84_e2)
+	} else {
+		p / cos_lat - n
+	}
+	return wrap_lon_deg(lon * rad_to_deg), lat * rad_to_deg, h
+}
+
+fn geodetic_to_utm(lon_deg f64, lat_deg f64, zone int, hemi Hemisphere) !(f64, f64) {
+	if math.abs(lat_deg) >= 89.9 {
+		return errors.new_literal(err_invalid_coords, .invalid_input, 'latitude too close to pole for UTM projection')
+	}
+	phi := lat_deg * deg_to_rad
+	lon0 := f64((zone - 1) * 6 - 180 + 3)
+	dlon := wrap_lon_deg(lon_deg - lon0)
+	if math.abs(dlon) > 45.0 {
+		return errors.new_literal(err_invalid_coords, .invalid_input, 'longitude too far from UTM central meridian')
+	}
+	dlam := dlon * deg_to_rad
+	n := wgs84_f / (2.0 - wgs84_f)
+	n2 := n * n
+	n3 := n2 * n
+	n4 := n3 * n
+	a_cap := (wgs84_a / (1.0 + n)) * (1.0 + n2 * 0.25 + n4 / 64.0)
+	sq := 2.0 * math.sqrt(n) / (1.0 + n)
+	sin_phi := math.sin(phi)
+	t := math.sinh(math.atanh(sin_phi) - sq * math.atanh(sq * sin_phi))
+	xi_p := math.atan2(t, math.cos(dlam))
+	eta_p := math.atanh(math.sin(dlam) / math.hypot(1.0, t))
+	a1 := 0.5 * n - (2.0 / 3.0) * n2 + (5.0 / 16.0) * n3 + (41.0 / 180.0) * n4
+	a2 := (13.0 / 48.0) * n2 - (3.0 / 5.0) * n3 + (557.0 / 1440.0) * n4
+	a3 := (61.0 / 240.0) * n3 - (103.0 / 140.0) * n4
+	a4 := (49561.0 / 161280.0) * n4
+	xi := xi_p + a1 * math.sin(2.0 * xi_p) * math.cosh(2.0 * eta_p) +
+		a2 * math.sin(4.0 * xi_p) * math.cosh(4.0 * eta_p) +
+		a3 * math.sin(6.0 * xi_p) * math.cosh(6.0 * eta_p) +
+		a4 * math.sin(8.0 * xi_p) * math.cosh(8.0 * eta_p)
+	eta := eta_p + a1 * math.cos(2.0 * xi_p) * math.sinh(2.0 * eta_p) +
+		a2 * math.cos(4.0 * xi_p) * math.sinh(4.0 * eta_p) +
+		a3 * math.cos(6.0 * xi_p) * math.sinh(6.0 * eta_p) +
+		a4 * math.cos(8.0 * xi_p) * math.sinh(8.0 * eta_p)
+	k0 := 0.9996
+	easting := 500000.0 + k0 * a_cap * eta
+	false_n := if hemi == .south { 10000000.0 } else { 0.0 }
+	northing := false_n + k0 * a_cap * xi
+	return easting, northing
+}
+
+fn utm_to_geodetic(easting f64, northing f64, zone int, hemi Hemisphere) !(f64, f64) {
+	k0 := 0.9996
+	n := wgs84_f / (2.0 - wgs84_f)
+	n2 := n * n
+	n3 := n2 * n
+	n4 := n3 * n
+	a_cap := (wgs84_a / (1.0 + n)) * (1.0 + n2 * 0.25 + n4 / 64.0)
+	false_n := if hemi == .south { 10000000.0 } else { 0.0 }
+	xi := (northing - false_n) / (k0 * a_cap)
+	eta := (easting - 500000.0) / (k0 * a_cap)
+	b1 := 0.5 * n - (2.0 / 3.0) * n2 + (37.0 / 96.0) * n3 - (1.0 / 360.0) * n4
+	b2 := (1.0 / 48.0) * n2 + (1.0 / 15.0) * n3 - (437.0 / 1440.0) * n4
+	b3 := (17.0 / 480.0) * n3 - (37.0 / 840.0) * n4
+	b4 := (4397.0 / 161280.0) * n4
+	xi_p := xi - (b1 * math.sin(2.0 * xi) * math.cosh(2.0 * eta) +
+		b2 * math.sin(4.0 * xi) * math.cosh(4.0 * eta) +
+		b3 * math.sin(6.0 * xi) * math.cosh(6.0 * eta) +
+		b4 * math.sin(8.0 * xi) * math.cosh(8.0 * eta))
+	eta_p := eta - (b1 * math.cos(2.0 * xi) * math.sinh(2.0 * eta) +
+		b2 * math.cos(4.0 * xi) * math.sinh(4.0 * eta) +
+		b3 * math.cos(6.0 * xi) * math.sinh(6.0 * eta) +
+		b4 * math.cos(8.0 * xi) * math.sinh(8.0 * eta))
+	chi := math.asin(math.sin(xi_p) / math.cosh(eta_p))
+	d1 := 2.0 * n - (2.0 / 3.0) * n2 - 2.0 * n3 + (116.0 / 45.0) * n4
+	d2 := (7.0 / 3.0) * n2 - (8.0 / 5.0) * n3 - (227.0 / 45.0) * n4
+	d3 := (56.0 / 15.0) * n3 - (136.0 / 35.0) * n4
+	d4 := (4279.0 / 630.0) * n4
+	phi := chi + d1 * math.sin(2.0 * chi) + d2 * math.sin(4.0 * chi) + d3 * math.sin(6.0 * chi) +
+		d4 * math.sin(8.0 * chi)
+	lam0 := f64((zone - 1) * 6 - 180 + 3) * deg_to_rad
+	dlam := math.atan2(math.sinh(eta_p), math.cos(xi_p))
+	lon_deg := wrap_lon_deg((lam0 + dlam) * rad_to_deg)
+	lat_deg := phi * rad_to_deg
+	if !is_finite(lon_deg) || !is_finite(lat_deg) || math.abs(lat_deg) > 90.0 {
+		return errors.new_literal(err_invalid_coords, .invalid_input, 'UTM coordinate out of geographic domain')
+	}
+	return lon_deg, lat_deg
+}
+
+fn geodetic_to_enu(lon_deg f64, lat_deg f64, h f64, o_lon_deg f64, o_lat_deg f64, o_h f64) (f64, f64, f64) {
+	px, py, pz := geodetic_to_ecef(lon_deg, lat_deg, h)
+	ox, oy, oz := geodetic_to_ecef(o_lon_deg, o_lat_deg, o_h)
+	dx := px - ox
+	dy := py - oy
+	dz := pz - oz
+	lam := o_lon_deg * deg_to_rad
+	phi := o_lat_deg * deg_to_rad
+	sin_lam := math.sin(lam)
+	cos_lam := math.cos(lam)
+	sin_phi := math.sin(phi)
+	cos_phi := math.cos(phi)
+	e := -sin_lam * dx + cos_lam * dy
+	n := -sin_phi * cos_lam * dx - sin_phi * sin_lam * dy + cos_phi * dz
+	u := cos_phi * cos_lam * dx + cos_phi * sin_lam * dy + sin_phi * dz
+	return e, n, u
+}
+
+fn enu_to_geodetic(e f64, n f64, u f64, o_lon_deg f64, o_lat_deg f64, o_h f64) !(f64, f64, f64) {
+	ox, oy, oz := geodetic_to_ecef(o_lon_deg, o_lat_deg, o_h)
+	lam := o_lon_deg * deg_to_rad
+	phi := o_lat_deg * deg_to_rad
+	sin_lam := math.sin(lam)
+	cos_lam := math.cos(lam)
+	sin_phi := math.sin(phi)
+	cos_phi := math.cos(phi)
+	dx := -sin_lam * e - sin_phi * cos_lam * n + cos_phi * cos_lam * u
+	dy := cos_lam * e - sin_phi * sin_lam * n + cos_phi * sin_lam * u
+	dz := cos_phi * n + sin_phi * u
+	return ecef_to_geodetic(ox + dx, oy + dy, oz + dz)
+}
+
 // transform converts point (which must belong to c) into target Crs with explicit axis order and units.
 pub fn (c Crs) transform(point GeoPoint, target Crs) !GeoPoint {
-	_ = c
-	_ = point
-	_ = target
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if !c.is_valid() || !target.is_valid() {
+		return errors.new_literal(err_invalid_crs, .invalid_input, 'invalid source or target crs')
+	}
+	if !point.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized geo point')
+	}
+	if !c.equals(point.crs_val) {
+		return errors.new_literal(err_crs_mismatch, .invalid_input, 'point crs does not match source crs')
+	}
+	if c.equals(target) {
+		return point
+	}
+	if (c.k == .crs84 && target.k == .epsg4326) || (c.k == .epsg4326 && target.k == .crs84) {
+		return GeoPoint{
+			crs_val: target
+			v0:      point.v1
+			v1:      point.v0
+			v2:      point.v2
+			z_set:   point.z_set
+			valid:   true
+		}
+	}
+
+	mut lon := 0.0
+	mut lat := 0.0
+	mut h := point.v2
+	mut has_z := point.z_set
+	match c.k {
+		.crs84 {
+			lon = point.v0
+			lat = point.v1
+		}
+		.epsg4326 {
+			lat = point.v0
+			lon = point.v1
+		}
+		.epsg3857 {
+			lon = (point.v0 / wgs84_a) * rad_to_deg
+			lat = (2.0 * math.atan(math.exp(point.v1 / wgs84_a)) - math.pi * 0.5) * rad_to_deg
+			if lon > 180.0 && lon <= 180.0 + 1e-12 {
+				lon = 180.0
+			} else if lon < -180.0 && lon >= -180.0 - 1e-12 {
+				lon = -180.0
+			}
+			if lat > max_web_mercator_lat && lat <= max_web_mercator_lat + 1e-12 {
+				lat = max_web_mercator_lat
+			} else if lat < -max_web_mercator_lat && lat >= -max_web_mercator_lat - 1e-12 {
+				lat = -max_web_mercator_lat
+			}
+		}
+		.epsg4978_ecef {
+			lon, lat, h = ecef_to_geodetic(point.v0, point.v1, point.v2)!
+			has_z = true
+		}
+		.wgs84_utm {
+			lon, lat = utm_to_geodetic(point.v0, point.v1, c.utm_zone, c.utm_hemi)!
+		}
+		.local_enu {
+			lon, lat, h = enu_to_geodetic(point.v0, point.v1, point.v2, c.origin_lon,
+				c.origin_lat, c.origin_h)!
+			has_z = true
+		}
+		.unset {
+			return errors.new_literal(err_invalid_crs, .invalid_input, 'unset source crs')
+		}
+	}
+
+	match target.k {
+		.crs84 {
+			return if has_z {
+				new_geo_point_3d(target, lon, lat, h)
+			} else {
+				new_geo_point(target, lon, lat)
+			}
+		}
+		.epsg4326 {
+			return if has_z {
+				new_geo_point_3d(target, lat, lon, h)
+			} else {
+				new_geo_point(target, lat, lon)
+			}
+		}
+		.epsg3857 {
+			if math.abs(lat) > max_web_mercator_lat {
+				return errors.new_literal(err_invalid_coords, .invalid_input, 'latitude exceeds EPSG:3857 Web Mercator domain')
+			}
+			x := wgs84_a * (lon * deg_to_rad)
+			y := wgs84_a * math.log(math.tan(math.pi * 0.25 + (lat * deg_to_rad) * 0.5))
+			return if has_z {
+				new_geo_point_3d(target, x, y, h)
+			} else {
+				new_geo_point(target, x, y)
+			}
+		}
+		.epsg4978_ecef {
+			x, y, z := geodetic_to_ecef(lon, lat, h)
+			return new_geo_point_3d(target, x, y, z)
+		}
+		.wgs84_utm {
+			e, n := geodetic_to_utm(lon, lat, target.utm_zone, target.utm_hemi)!
+			return if has_z {
+				new_geo_point_3d(target, e, n, h)
+			} else {
+				new_geo_point(target, e, n)
+			}
+		}
+		.local_enu {
+			e, n, u := geodetic_to_enu(lon, lat, h, target.origin_lon, target.origin_lat,
+				target.origin_h)
+			return new_geo_point_3d(target, e, n, u)
+		}
+		.unset {
+			return errors.new_literal(err_invalid_crs, .invalid_input, 'unset target crs')
+		}
+	}
 }
 
 // GeoPoint is a 0-heap validated coordinate tagged with an explicit Crs.
@@ -191,22 +514,73 @@ pub struct GeoPoint {
 	valid   bool
 }
 
+fn validate_geo_coords(crs Crs, c0 f64, c1 f64) ! {
+	if !is_finite(c0) || !is_finite(c1) {
+		return errors.new_literal(err_invalid_coords, .invalid_input, 'coordinates must be finite')
+	}
+	match crs.k {
+		.crs84 {
+			if c0 < -180.0 || c0 > 180.0 || c1 < -90.0 || c1 > 90.0 {
+				return errors.new_literal(err_invalid_coords, .invalid_input, 'CRS84 lon must be in [-180,180] and lat in [-90,90]')
+			}
+		}
+		.epsg4326 {
+			if c0 < -90.0 || c0 > 90.0 || c1 < -180.0 || c1 > 180.0 {
+				return errors.new_literal(err_invalid_coords, .invalid_input, 'EPSG:4326 lat must be in [-90,90] and lon in [-180,180]')
+			}
+		}
+		.epsg3857 {
+			if math.abs(c0) > max_web_mercator_xy || math.abs(c1) > max_web_mercator_xy {
+				return errors.new_literal(err_invalid_coords, .invalid_input, 'EPSG:3857 coordinates out of domain')
+			}
+		}
+		.wgs84_utm, .local_enu, .epsg4978_ecef {}
+		.unset {
+			return errors.new_literal(err_invalid_crs, .invalid_input, 'unset crs')
+		}
+	}
+}
+
 // new_geo_point constructs a 2D GeoPoint in crs (c0, c1 follow crs.axis_order()).
 // Rejects non-finite values, invalid crs, 3D-only ECEF crs, and out-of-domain geographic/Web Mercator coordinates.
 pub fn new_geo_point(crs Crs, c0 f64, c1 f64) !GeoPoint {
-	_ = crs
-	_ = c0
-	_ = c1
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if !crs.is_valid() {
+		return errors.new_literal(err_invalid_crs, .invalid_input, 'invalid crs')
+	}
+	if crs.k == .epsg4978_ecef {
+		return errors.new_literal(err_invalid_coords, .invalid_input, 'EPSG:4978 ECEF requires 3D coordinates')
+	}
+	validate_geo_coords(crs, c0, c1)!
+	return GeoPoint{
+		crs_val: crs
+		v0:      c0
+		v1:      c1
+		v2:      0.0
+		z_set:   false
+		valid:   true
+	}
 }
 
 // new_geo_point_3d constructs a 3D GeoPoint in crs (c0, c1, c2 follow crs.axis_order() + height/Z in meters).
 pub fn new_geo_point_3d(crs Crs, c0 f64, c1 f64, c2 f64) !GeoPoint {
-	_ = crs
-	_ = c0
-	_ = c1
-	_ = c2
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if !crs.is_valid() {
+		return errors.new_literal(err_invalid_crs, .invalid_input, 'invalid crs')
+	}
+	if !is_finite(c2) {
+		return errors.new_literal(err_invalid_coords, .invalid_input, 'third coordinate must be finite')
+	}
+	validate_geo_coords(crs, c0, c1)!
+	if crs.k == .epsg4978_ecef && c0 == 0.0 && c1 == 0.0 && c2 == 0.0 {
+		return errors.new_literal(err_invalid_coords, .invalid_input, 'ECEF (0,0,0) center of Earth is outside surface domain')
+	}
+	return GeoPoint{
+		crs_val: crs
+		v0:      c0
+		v1:      c1
+		v2:      c2
+		z_set:   true
+		valid:   true
+	}
 }
 
 // is_valid reports whether p is a validly constructed GeoPoint.
@@ -239,21 +613,162 @@ pub fn (p GeoPoint) has_z() bool {
 	return p.valid && p.z_set
 }
 
+fn extract_geographic_rad(p GeoPoint) (f64, f64) {
+	if p.crs_val.axis == .lon_lat {
+		return p.v0 * deg_to_rad, p.v1 * deg_to_rad
+	}
+	return p.v1 * deg_to_rad, p.v0 * deg_to_rad
+}
+
+fn validate_geodesic_inputs(a GeoPoint, b GeoPoint, model GeodesicModel) ! {
+	if !a.is_valid() || !b.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized geo point')
+	}
+	if (a.crs_val.k != .crs84 && a.crs_val.k != .epsg4326)
+		|| (b.crs_val.k != .crs84 && b.crs_val.k != .epsg4326) {
+		return errors.new_literal(err_invalid_crs, .invalid_input, 'geodesic requires geographic WGS 84 crs')
+	}
+	if !a.crs_val.equals(b.crs_val) {
+		return errors.new_literal(err_crs_mismatch, .invalid_input, 'geodesic points must share identical crs')
+	}
+	if model == .unset {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'geodesic model must not be unset')
+	}
+}
+
+fn vincenty_inverse(lon1 f64, lat1 f64, lon2 f64, lat2 f64) !(f64, f64) {
+	u1 := math.atan((1.0 - wgs84_f) * math.tan(lat1))
+	u2 := math.atan((1.0 - wgs84_f) * math.tan(lat2))
+	sin_u1 := math.sin(u1)
+	cos_u1 := math.cos(u1)
+	sin_u2 := math.sin(u2)
+	cos_u2 := math.cos(u2)
+	l := wrap_lon_rad(lon2 - lon1)
+	mut lam := l
+	mut sin_sigma := 0.0
+	mut cos_sigma := 0.0
+	mut sigma := 0.0
+	mut cos2_alpha := 0.0
+	mut cos_2sigma_m := 0.0
+	mut converged := false
+	for _ in 0 .. 200 {
+		sin_lam := math.sin(lam)
+		cos_lam := math.cos(lam)
+		sin_sigma = math.hypot(cos_u2 * sin_lam, cos_u1 * sin_u2 - sin_u1 * cos_u2 * cos_lam)
+		if sin_sigma == 0.0 {
+			return errors.new_literal(err_convergence, .invalid_input, 'vincenty inverse indeterminate for antipodal or degenerate pair')
+		}
+		cos_sigma = sin_u1 * sin_u2 + cos_u1 * cos_u2 * cos_lam
+		sigma = math.atan2(sin_sigma, cos_sigma)
+		sin_alpha := cos_u1 * cos_u2 * sin_lam / sin_sigma
+		cos2_alpha = 1.0 - sin_alpha * sin_alpha
+		cos_2sigma_m = if cos2_alpha == 0.0 {
+			0.0
+		} else {
+			cos_sigma - 2.0 * sin_u1 * sin_u2 / cos2_alpha
+		}
+		c_coef := (wgs84_f / 16.0) * cos2_alpha * (4.0 + wgs84_f * (4.0 - 3.0 * cos2_alpha))
+		lam_prev := lam
+		lam = l +
+			(1.0 - c_coef) * wgs84_f * sin_alpha * (sigma + c_coef * sin_sigma * (cos_2sigma_m + c_coef * cos_sigma * (-1.0 + 2.0 * cos_2sigma_m * cos_2sigma_m)))
+		if math.abs(lam - lam_prev) < 1e-13 {
+			converged = true
+			break
+		}
+	}
+	if !converged {
+		return errors.new_literal(err_convergence, .invalid_input, 'vincenty geodesic failed to converge')
+	}
+	u2_sq := cos2_alpha * (wgs84_a * wgs84_a - wgs84_b * wgs84_b) / (wgs84_b * wgs84_b)
+	cap_a := 1.0 +
+		(u2_sq / 16384.0) * (4096.0 + u2_sq * (-768.0 + u2_sq * (320.0 - 175.0 * u2_sq)))
+	cap_b := (u2_sq / 1024.0) * (256.0 + u2_sq * (-128.0 + u2_sq * (74.0 - 47.0 * u2_sq)))
+	delta_sigma := cap_b * sin_sigma * (cos_2sigma_m +
+		(cap_b * 0.25) * (cos_sigma * (-1.0 + 2.0 * cos_2sigma_m * cos_2sigma_m) - (cap_b / 6.0) * cos_2sigma_m * (-3.0 + 4.0 * sin_sigma * sin_sigma) * (-3.0 + 4.0 * cos_2sigma_m * cos_2sigma_m)))
+	s := wgs84_b * cap_a * (sigma - delta_sigma)
+	az := math.atan2(cos_u2 * math.sin(lam), cos_u1 * sin_u2 - sin_u1 * cos_u2 * math.cos(lam))
+	mut brg := az
+	if brg < 0.0 {
+		brg += 2.0 * math.pi
+	}
+	if brg >= 2.0 * math.pi {
+		brg = 0.0
+	}
+	return s, brg
+}
+
 // geodesic_distance computes surface distance in meters between geographic WGS 84 points a and b
 // under explicit GeodesicModel (Vincenty ellipsoid failing closed with err_convergence if non-convergent
 // near antipodal singularities — never silently falling back to sphere — or Haversine mean sphere).
 pub fn geodesic_distance(a GeoPoint, b GeoPoint, model GeodesicModel) !units.Quantity {
-	_ = a
-	_ = b
-	_ = model
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	validate_geodesic_inputs(a, b, model)!
+	mut lon1, mut lat1 := extract_geographic_rad(a)
+	mut lon2, mut lat2 := extract_geographic_rad(b)
+	if lat1 > lat2 || (lat1 == lat2 && lon1 > lon2) {
+		tmp_lon := lon1
+		tmp_lat := lat1
+		lon1 = lon2
+		lat1 = lat2
+		lon2 = tmp_lon
+		lat2 = tmp_lat
+	}
+	dlon := wrap_lon_rad(lon2 - lon1)
+	if dlon == 0.0 && lat1 == lat2 {
+		return units.new_quantity(0.0, units.unit_meter())
+	}
+	if model == .mean_sphere_haversine {
+		dlat := lat2 - lat1
+		sin_dlat := math.sin(dlat * 0.5)
+		sin_dlon := math.sin(dlon * 0.5)
+		h := sin_dlat * sin_dlat + math.cos(lat1) * math.cos(lat2) * sin_dlon * sin_dlon
+		c := 2.0 * math.atan2(math.sqrt(h), math.sqrt(math.max(0.0, 1.0 - h)))
+		return units.new_quantity(mean_earth_radius_m * c, units.unit_meter())
+	}
+	s, _ := vincenty_inverse(lon1, lat1, lon2, lat2)!
+	return units.new_quantity(s, units.unit_meter())
 }
 
 // initial_bearing_rad computes the initial forward azimuth from a to b in [0, 2*pi) radians clockwise from north.
 // Rejects coincident or antipodal pairs with err_convergence / err_invalid_coords rather than returning arbitrary azimuth.
 pub fn initial_bearing_rad(a GeoPoint, b GeoPoint, model GeodesicModel) !f64 {
-	_ = a
-	_ = b
-	_ = model
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	validate_geodesic_inputs(a, b, model)!
+	lon1_deg := if a.crs_val.axis == .lon_lat { a.v0 } else { a.v1 }
+	lat1_deg := if a.crs_val.axis == .lon_lat { a.v1 } else { a.v0 }
+	lon2_deg := if b.crs_val.axis == .lon_lat { b.v0 } else { b.v1 }
+	lat2_deg := if b.crs_val.axis == .lon_lat { b.v1 } else { b.v0 }
+	if (lat1_deg == 90.0 && lat2_deg == 90.0) || (lat1_deg == -90.0 && lat2_deg == -90.0) {
+		return errors.new_literal(err_invalid_coords, .invalid_input, 'initial bearing is undefined for coincident pole points')
+	}
+	mut dlon_deg := math.abs(lon2_deg - lon1_deg)
+	for dlon_deg > 360.0 {
+		dlon_deg -= 360.0
+	}
+	if dlon_deg > 180.0 {
+		dlon_deg = 360.0 - dlon_deg
+	}
+	if (lat1_deg == 90.0 && lat2_deg == -90.0) || (lat1_deg == -90.0 && lat2_deg == 90.0)
+		|| (math.abs(lat1_deg + lat2_deg) <= 1e-12 && math.abs(dlon_deg - 180.0) <= 1e-12) {
+		return errors.new_literal(err_convergence, .invalid_input, 'initial bearing is indeterminate for antipodal points')
+	}
+	lon1, lat1 := extract_geographic_rad(a)
+	lon2, lat2 := extract_geographic_rad(b)
+	dlon := wrap_lon_rad(lon2 - lon1)
+	if dlon == 0.0 && lat1 == lat2 {
+		return errors.new_literal(err_invalid_coords, .invalid_input, 'initial bearing is undefined for coincident points')
+	}
+	if model == .mean_sphere_haversine {
+		y := math.sin(dlon) * math.cos(lat2)
+		x := math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(dlon)
+		az := math.atan2(y, x)
+		mut brg := az
+		if brg < 0.0 {
+			brg += 2.0 * math.pi
+		}
+		if brg >= 2.0 * math.pi {
+			brg = 0.0
+		}
+		return brg
+	}
+	_, brg := vincenty_inverse(lon1, lat1, lon2, lat2)!
+	return brg
 }

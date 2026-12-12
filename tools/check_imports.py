@@ -40,12 +40,10 @@ ALLOWED_RUNTIME_IMPORTS = {
         'math',
     },
     'geometry.geo': {
-        'geometry',
         'base.errors',
         'memory',
         'kernels',
         'kernels.units',
-        'kernels.bytes',
         'collections.spatial',
         'codec.json',
         'io',
@@ -57,7 +55,6 @@ ALLOWED_RUNTIME_IMPORTS = {
         'base.errors',
         'kernels',
         'kernels.units',
-        'kernels.numeric',
         'math',
     },
 }

@@ -11,18 +11,16 @@ I/O, and SO(3)/SE(3) rigid pose geometry.
           |   geometry.geo    |        |  geometry.spatial  |
           +---------+---------+        +----------+---------+
                     |                             |
-                    +--------------+--------------+
-                                   v
-                           +---------------+
-                           |   geometry    |
-                           +-------+-------+
-                                   |
-    +--------------+---------------+---------------+--------------+
-    v              v               v               v              v
+                    |                             v
+                    |                      +---------------+
+                    |                      |   geometry    |
+                    |                      +-------+-------+
+                    |                              |
+    +---------------+--------------+---------------+---------------+
+    v               v              v               v               v
 radoxv/base   radoxv/memory  radoxv/kernels  radoxv/collections  radoxv/codec
 (base.errors)  (memory)       (units,         (collections.       (codec.json —
-                               numeric,        spatial.morton2)    geo only)
-                               bytes)
+                               numeric)        spatial.morton2)    geo only)
 ```
 
 ### Enforced Runtime Import Matrix (`tools/check_imports.py`)
@@ -30,10 +28,12 @@ radoxv/base   radoxv/memory  radoxv/kernels  radoxv/collections  radoxv/codec
 | Module | Internal imports | External ecosystem imports | Audited `vlib` |
 | --- | --- | --- | --- |
 | `geometry` (root) | — | `base.errors`, `memory`, `kernels`, `kernels.units`, `kernels.numeric`, `collections.spatial` | `math` |
-| `geometry.geo` | `geometry` | `base.errors`, `memory`, `kernels`, `kernels.units`, `kernels.bytes`, `collections.spatial`, `codec.json` | `io`, `math`, `os` |
-| `geometry.spatial` | `geometry` | `base.errors`, `kernels`, `kernels.units`, `kernels.numeric` | `math` |
+| `geometry.geo` | — *(native degree-domain R-tree)* | `base.errors`, `memory`, `kernels`, `kernels.units`, `collections.spatial`, `codec.json` | `io`, `math`, `os` |
+| `geometry.spatial` | `geometry` | `base.errors`, `kernels`, `kernels.units` | `math` |
 
-- `geometry.geo` and `geometry.spatial` never import each other.
+- `geometry.geo` and `geometry.spatial` never import each other; `geometry.geo`
+  implements its degree-domain R-tree directly so geographic coordinates are
+  never wrapped in a fake length unit.
 - `drift_v` is strictly forbidden in production and example sources; it is
   confined to `tools/drift/tests/`.
 - Bare `import geo` and `import spatial` are rejected inside the repository to
@@ -47,19 +47,18 @@ reuses:
 
 - **`base.errors`**: `new_literal`, `destroy_error`, `code_of`, `category_of`,
   and canonical `errors.Code` categories across disjoint block `180000..182999`.
-- **`memory`**: `memory.Buffer[T]`, `checked_add_u64`, `checked_mul_u64`, and
-  `check_array_metadata_cap` for leak-free, overflow-checked backing storage in
-  `Grid[T]`, `RTree[T]`, and `geo.SpatialIndex[T]` (while `Polygon2` and GeoJSON
-  containers own pre-sized V slices released in `destroy()`).
-- **`kernels.units` & `kernels.numeric` & `kernels.bytes`**:
-  `units.Unit`/`units.Dimension`/`units.Quantity` for explicit coordinate length
-  units and area/volume/distance quantities; `numeric.Accumulator` and
-  `numeric.norm_l2` for compensated Shoelace area and overflow-safe Euclidean
-  norms; `bytes.equal_bytes`/`bytes.validate_utf8` for zero-alloc byte checks.
+- **`memory`**: `memory.Buffer[T]`, `checked_add_u64`, and `checked_mul_u64`
+  for leak-free, overflow-checked backing storage in `Grid[T]`, `RTree[T]`, and
+  `geo.SpatialIndex[T]` (while `Polygon2` and GeoJSON containers own pre-sized
+  V slices released in `destroy()`).
+- **`kernels.units` & `kernels.numeric`**: `units.Unit`/`units.Dimension`/
+  `units.Quantity` for explicit coordinate length units and area/volume/distance
+  quantities; `numeric.Accumulator` for compensated Shoelace area and perimeter
+  summation.
 - **`collections.spatial`**: `morton2` Z-order bit interleaving for R-tree
   Morton bulk-loading (`geometry.RTree` and `geo.SpatialIndex`).
 - **`codec.json`**: RFC 8259 strict `parse`, `JsonView`, `JsonLimits`,
-  `DuplicateKeyPolicy`, `Encoder`, and `EscapePolicy` for bounded RFC 7946
+  `DuplicateKeyPolicy`, `OwnedEncoder`, and `EscapePolicy` for bounded RFC 7946
   GeoJSON parsing and serialization.
 
 ## 3. Architectural Boundaries & Non-Goals

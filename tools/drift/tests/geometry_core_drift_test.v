@@ -363,7 +363,7 @@ fn run_geometry_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				bulk.destroy()
 			}
 			bulk.verify_invariants()!
-			n := rt.nearest_into(geometry.new_point2(0.5, 0.5, m)!, k, mut dst)!
+			n := rt.nearest_into(geometry.new_point2(1.0, 0.5, m)!, k, mut dst)!
 			bool_out = rt.len() == count && bulk.len() == count
 			int_out = i64(n)
 			text_out = 'knn=${dst[0].item},${dst[1].item}|d0=${dst[0].distance:.3f}|d1=${dst[1].distance:.3f}'

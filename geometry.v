@@ -6,6 +6,7 @@ module geometry
 
 import base.errors
 import kernels.units
+import math
 
 // version is the current library release version matching v.mod.
 pub const version = '0.1.0'
@@ -48,7 +49,22 @@ fn validate_same_length_unit(a units.Unit, b units.Unit) ! {
 	}
 }
 
-const err_stub_unimplemented = errors.Code.internal.int()
+fn scale_ratio_f64(val f64, num f64, den f64) !f64 {
+	if val == 0.0 {
+		return 0.0
+	}
+	if num == den {
+		return val
+	}
+	mv, ev := math.frexp(val)
+	mn, en := math.frexp(num)
+	md, ed := math.frexp(den)
+	res := math.ldexp((mv * mn) / md, ev + en - ed)
+	if !math.is_finite(res) {
+		return errors.new_literal(err_overflow, .invalid_input, 'unit conversion overflow')
+	}
+	return res
+}
 
 // Point2 is a 0-heap validated 2D Euclidean coordinate carrying an explicit linear length Unit.
 // Zero value Point2{} is invalid (is_valid() == false) and fails closed.
@@ -61,10 +77,16 @@ pub struct Point2 {
 
 // new_point2 constructs a validated Point2, rejecting non-finite coordinates and invalid/non-length units.
 pub fn new_point2(x f64, y f64, unit units.Unit) !Point2 {
-	_ = x
-	_ = y
 	validate_length_unit(unit)!
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if !math.is_finite(x) || !math.is_finite(y) {
+		return errors.new_literal(err_invalid_coords, .invalid_input, 'point2 coordinates must be finite')
+	}
+	return Point2{
+		xv:    x
+		yv:    y
+		u:     unit
+		valid: true
+	}
 }
 
 // is_valid reports whether p was constructed via new_point2 or a validated geometry operation.
@@ -89,17 +111,51 @@ pub fn (p Point2) unit() units.Unit {
 
 // convert explicitly converts p into target linear length Unit, rejecting overflow or invalid target unit.
 pub fn (p Point2) convert(target units.Unit) !Point2 {
-	_ = p
+	if !p.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized point2')
+	}
 	validate_length_unit(target)!
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if p.u.scale() == target.scale() {
+		return Point2{
+			xv:    p.xv
+			yv:    p.yv
+			u:     target
+			valid: true
+		}
+	}
+	nx := scale_ratio_f64(p.xv, p.u.scale(), target.scale())!
+	ny := scale_ratio_f64(p.yv, p.u.scale(), target.scale())!
+	return Point2{
+		xv:    nx
+		yv:    ny
+		u:     target
+		valid: true
+	}
 }
 
 // distance returns the overflow/underflow-safe Euclidean distance between p and other as a units.Quantity.
 // Requires exact matching length units on both points.
 pub fn (p Point2) distance(other Point2) !units.Quantity {
-	_ = p
-	_ = other
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if !p.is_valid() || !other.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized point2')
+	}
+	validate_same_length_unit(p.u, other.u)!
+	mut dx := math.abs(p.xv - other.xv)
+	mut dy := math.abs(p.yv - other.yv)
+	if !math.is_finite(dx) || !math.is_finite(dy) {
+		dx = math.abs(0.5 * p.xv - 0.5 * other.xv)
+		dy = math.abs(0.5 * p.yv - 0.5 * other.yv)
+		d := math.hypot(dx, dy) * 2.0
+		if !math.is_finite(d) {
+			return errors.new_literal(err_overflow, .invalid_input, 'point2 distance overflow')
+		}
+		return units.new_quantity(d, p.u)
+	}
+	d := math.hypot(dx, dy)
+	if !math.is_finite(d) {
+		return errors.new_literal(err_overflow, .invalid_input, 'point2 distance overflow')
+	}
+	return units.new_quantity(d, p.u)
 }
 
 // Point3 is a 0-heap validated 3D Euclidean coordinate carrying an explicit linear length Unit.
@@ -114,11 +170,17 @@ pub struct Point3 {
 
 // new_point3 constructs a validated Point3, rejecting non-finite coordinates and invalid/non-length units.
 pub fn new_point3(x f64, y f64, z f64, unit units.Unit) !Point3 {
-	_ = x
-	_ = y
-	_ = z
 	validate_length_unit(unit)!
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if !math.is_finite(x) || !math.is_finite(y) || !math.is_finite(z) {
+		return errors.new_literal(err_invalid_coords, .invalid_input, 'point3 coordinates must be finite')
+	}
+	return Point3{
+		xv:    x
+		yv:    y
+		zv:    z
+		u:     unit
+		valid: true
+	}
 }
 
 // is_valid reports whether p was constructed via new_point3 or a validated geometry operation.
@@ -148,17 +210,60 @@ pub fn (p Point3) unit() units.Unit {
 
 // convert explicitly converts p into target linear length Unit, rejecting overflow or invalid target unit.
 pub fn (p Point3) convert(target units.Unit) !Point3 {
-	_ = p
+	if !p.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized point3')
+	}
 	validate_length_unit(target)!
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if p.u.scale() == target.scale() {
+		return Point3{
+			xv:    p.xv
+			yv:    p.yv
+			zv:    p.zv
+			u:     target
+			valid: true
+		}
+	}
+	nx := scale_ratio_f64(p.xv, p.u.scale(), target.scale())!
+	ny := scale_ratio_f64(p.yv, p.u.scale(), target.scale())!
+	nz := scale_ratio_f64(p.zv, p.u.scale(), target.scale())!
+	return Point3{
+		xv:    nx
+		yv:    ny
+		zv:    nz
+		u:     target
+		valid: true
+	}
 }
 
 // distance returns the overflow/underflow-safe Euclidean distance between p and other as a units.Quantity.
 // Requires exact matching length units on both points.
 pub fn (p Point3) distance(other Point3) !units.Quantity {
-	_ = p
-	_ = other
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if !p.is_valid() || !other.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized point3')
+	}
+	validate_same_length_unit(p.u, other.u)!
+	mut dx := math.abs(p.xv - other.xv)
+	mut dy := math.abs(p.yv - other.yv)
+	mut dz := math.abs(p.zv - other.zv)
+	mut scale_back := 1.0
+	if !math.is_finite(dx) || !math.is_finite(dy) || !math.is_finite(dz) {
+		dx = math.abs(0.5 * p.xv - 0.5 * other.xv)
+		dy = math.abs(0.5 * p.yv - 0.5 * other.yv)
+		dz = math.abs(0.5 * p.zv - 0.5 * other.zv)
+		scale_back = 2.0
+	}
+	m := math.max(dx, math.max(dy, dz))
+	if m == 0.0 {
+		return units.new_quantity(0.0, p.u)
+	}
+	sx := dx / m
+	sy := dy / m
+	sz := dz / m
+	d := (m * math.sqrt(sx * sx + sy * sy + sz * sz)) * scale_back
+	if !math.is_finite(d) {
+		return errors.new_literal(err_overflow, .invalid_input, 'point3 distance overflow')
+	}
+	return units.new_quantity(d, p.u)
 }
 
 // Segment2 is a 0-heap non-degenerate directed 2D line segment with explicit length Unit.
@@ -172,9 +277,18 @@ pub struct Segment2 {
 // new_segment2 constructs a validated non-degenerate Segment2 between start and end.
 // Fails with err_unit_mismatch on different units or err_degenerate when start == end.
 pub fn new_segment2(start Point2, end Point2) !Segment2 {
-	_ = start
-	_ = end
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if !start.is_valid() || !end.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized segment2 endpoint')
+	}
+	validate_same_length_unit(start.u, end.u)!
+	if start.xv == end.xv && start.yv == end.yv {
+		return errors.new_literal(err_degenerate, .invalid_input, 'segment2 endpoints must be distinct')
+	}
+	return Segment2{
+		a:     start
+		b:     end
+		valid: true
+	}
 }
 
 // is_valid reports whether s is a validly constructed Segment2.
@@ -199,12 +313,16 @@ pub fn (s Segment2) unit() units.Unit {
 
 // length returns the Euclidean length of s as a units.Quantity.
 pub fn (s Segment2) length() !units.Quantity {
-	_ = s
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if !s.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized segment2')
+	}
+	return s.a.distance(s.b)
 }
 
 // bounds returns the tight axis-aligned Bounds2 enclosing s.
 pub fn (s Segment2) bounds() !Bounds2 {
-	_ = s
-	return errors.new_literal(err_stub_unimplemented, .internal, 'not implemented')
+	if !s.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized segment2')
+	}
+	return bounds2_from_points(s.a, s.b)
 }
