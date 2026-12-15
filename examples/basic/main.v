@@ -39,6 +39,14 @@ fn run_core_geometry() ! {
 	assert hull.len() == 4
 	area_q := hull.area()!
 	assert math.abs(area_q.value() - 16.0) < 1e-12
+	hull_diam := hull.diameter()!
+	hull_width := hull.width()!
+	hull_obb_a := hull.min_area_bounding_box()!
+	hull_obb_p := hull.min_perimeter_bounding_box()!
+	assert math.abs(hull_diam.distance()!.value() - math.sqrt(32.0)) < 1e-12
+	assert math.abs(hull_width.distance()!.value() - 4.0) < 1e-12
+	assert math.abs(hull_obb_a.area()!.value() - 16.0) < 1e-12
+	assert math.abs(hull_obb_p.perimeter()!.value() - 16.0) < 1e-12
 
 	// 3. Negative-coordinate Grid[int] and Morton-ordered bulk_load_rtree[int] + k-NN.
 	g_cfg := geometry.GridConfig{
@@ -212,7 +220,7 @@ fn run_spatial_module() ! {
 }
 
 fn run() ! {
-	assert geometry.version == '0.1.0'
+	assert geometry.version == '0.2.0'
 	run_core_geometry()!
 	run_geo_crs_and_bounds()!
 	run_geo_index_and_geojson()!

@@ -9,7 +9,7 @@ import kernels.units
 import math
 
 // version is the current library release version matching v.mod.
-pub const version = '0.1.0'
+pub const version = '0.2.0'
 
 // Local stable error codes for root module geometry (180000..180999).
 pub const err_invalid_unit = 180001
@@ -22,6 +22,7 @@ pub const err_limit_exceeded = 180007
 pub const err_buffer_too_small = 180008
 pub const err_overflow = 180009
 pub const err_invariant_violation = 180010
+pub const err_not_convex = 180011
 
 const length_dim = units.Dimension{
 	length: 1

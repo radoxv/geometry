@@ -5,6 +5,42 @@ Release timestamps live in Git tags and GitHub Releases.
 
 ## [Unreleased]
 
+## 0.2.0
+
+- **`geometry` (rotating calipers — `calipers.v`):** added O(H), deterministic,
+  0-heap rotating calipers on validated convex `Polygon2` preserving explicit
+  `kernels.units.Unit`:
+  - `Polygon2.is_convex() !bool` — O(H) exact Shewchuk `orient2d` convexity and
+    turning-number check (strictly 0 heap allocations on both `true` and `false`
+    outcomes), accepting CCW/CW rings and weakly convex polygons with collinear
+    perimeter vertices and failing closed on degenerate/non-finite/
+    mismatched-unit inputs.
+  - `Polygon2.diameter() !PolygonDiameter` — exact O(H) antipodal sweep with
+    full parallel-edge handling and component-sorted `Exp32` squared-distance
+    near-tie resolution (`point_a`, `point_b`, `index_a`, `index_b`, `distance`),
+    accurate across subnormals (`2^-1074`) and extreme mixed-aspect ratios.
+  - `Polygon2.width() !PolygonWidth` — O(H) minimum supporting-line distance
+    using unnormalized exact-determinant scaling and exact `Exp512` rational
+    near-tie comparison (`edge_start`, `edge_end`, `antipodal_point`, inward
+    unit normal, `distance`) with canonical tie-breaking.
+  - `Polygon2.min_area_bounding_box() !OrientedBox2` and
+    `Polygon2.min_perimeter_bounding_box() !OrientedBox2` — O(H) 4-caliper
+    oriented bounding boxes using unnormalized exact-determinant scaling,
+    exact `Exp512` rational near-tie comparison, canonical frame normalization
+    (`width >= height`, `angle_rad in [0, pi)`, CCW corners `0..3` validated
+    for distinct CCW representability, overflow-safe `area()` with
+    `Dimension{length: 2}`, `perimeter()`, and `bounds()`).
+  - Added error code `err_not_convex` (`180011`) for fail-closed rejection of
+    non-convex polygons.
+- **Verification, CI & Release:** added `O(H^2)` differential oracle and law
+  tests across triangles, rectangles with parallel edges, regular even/odd
+  polygons (`H = 3..256`), weakly convex collinear polygons, seeded random
+  hulls, CW/cyclic-shift invariance, and `1e±150` scales; expanded
+  `.drift/contracts/geometry-core.toml` (+4 cases, `3 contracts / 40 cases`);
+  added `bridge-provenance` to `make drift-gate`; enabled
+  `attach_drift_evidence: true` in `.github/workflows/release.yml`; updated
+  CI dependency pins in `.github/workflows/ci.yml`.
+
 ## 0.1.0
 
 Initial open-source Phase-07 release under the MIT License.

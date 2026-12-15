@@ -10,7 +10,7 @@ fn expect_err_code(err IError, expected int) {
 }
 
 fn test_geometry_version_parity() {
-	assert version == '0.1.0'
+	assert version == '0.2.0'
 }
 
 fn test_point2_and_point3_ops() ! {
@@ -572,4 +572,745 @@ fn test_phase4_review_regressions() ! {
 		expect_err_code(err, err_overflow)
 	}
 	assert ovf_dst[0].item == 888 && ovf_dst[1].item == 999
+}
+
+fn assert_convex_bool(p &Polygon2, expected bool) ! {
+	got := p.is_convex()!
+	assert got == expected
+}
+
+fn test_rotating_calipers_core_and_units() ! {
+	m := units.unit_meter()
+	km := units.unit_kilometer()
+
+	// 1. Axis-aligned 4x3 rectangle: parallel opposite edges, canonical ties.
+	rect_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(4.0, 0.0, m)!,
+		new_point2(4.0, 3.0, m)!,
+		new_point2(0.0, 3.0, m)!,
+	]
+	defer {
+		unsafe { rect_v.free() }
+	}
+	mut rect := new_polygon2(rect_v)!
+	defer {
+		rect.destroy()
+	}
+	assert_convex_bool(&rect, true)!
+
+	diam := rect.diameter()!
+	assert diam.is_valid() && diam.unit().scale() == m.scale()
+	assert math.abs(diam.distance()!.value() - 5.0) < 1e-12
+	assert diam.point_a().x() == 0.0 && diam.point_a().y() == 0.0
+	assert diam.point_b().x() == 4.0 && diam.point_b().y() == 3.0
+	assert diam.index_a() == 0 && diam.index_b() == 2
+
+	w := rect.width()!
+	assert w.is_valid() && w.unit().scale() == m.scale()
+	assert math.abs(w.distance()!.value() - 3.0) < 1e-12
+	assert w.edge_start().x() == 0.0 && w.edge_start().y() == 0.0
+	assert w.edge_end().x() == 4.0 && w.edge_end().y() == 0.0
+	assert w.antipodal_point().x() == 0.0 && w.antipodal_point().y() == 3.0
+	assert w.edge_start_index() == 0 && w.edge_end_index() == 1 && w.antipodal_index() == 3
+	assert math.abs(w.normal_x()) < 1e-12 && math.abs(w.normal_y() - 1.0) < 1e-12
+
+	obb_a := rect.min_area_bounding_box()!
+	obb_p := rect.min_perimeter_bounding_box()!
+	assert obb_a.is_valid() && obb_p.is_valid()
+	assert math.abs(obb_a.width()!.value() - 4.0) < 1e-12
+	assert math.abs(obb_a.height()!.value() - 3.0) < 1e-12
+	assert math.abs(obb_a.area()!.value() - 12.0) < 1e-12
+	assert obb_a.area()!.unit().dimension().length == 2
+	assert math.abs(obb_a.perimeter()!.value() - 14.0) < 1e-12
+	assert obb_a.angle_rad() == 0.0
+	assert obb_a.axis_u_x() == 1.0 && obb_a.axis_u_y() == 0.0
+	assert obb_a.axis_v_x() == 0.0 && obb_a.axis_v_y() == 1.0
+	assert math.abs(obb_a.center().x() - 2.0) < 1e-12 && math.abs(obb_a.center().y() - 1.5) < 1e-12
+	cs := obb_a.corners()!
+	c0 := obb_a.corner(0)!
+	c2 := obb_a.corner(2)!
+	assert cs[0].x() == c0.x() && cs[2].x() == c2.x()
+	assert math.abs(c0.x()) < 1e-12 && math.abs(c0.y()) < 1e-12
+	assert math.abs(c2.x() - 4.0) < 1e-12 && math.abs(c2.y() - 3.0) < 1e-12
+	bb := obb_a.bounds()!
+	assert math.abs(bb.min_x()) < 1e-12 && math.abs(bb.max_x() - 4.0) < 1e-12
+	if _ := obb_a.corner(-1) {
+		assert false
+	} else {
+		expect_err_code(err, err_invalid_config)
+	}
+	if _ := obb_a.corner(4) {
+		assert false
+	} else {
+		expect_err_code(err, err_invalid_config)
+	}
+
+	// 2. CW reversal + cyclic shift + collinear perimeter vertices yield identical canonical results.
+	rect_cw_col_v := [
+		new_point2(4.0, 3.0, m)!,
+		new_point2(4.0, 1.5, m)!,
+		new_point2(4.0, 0.0, m)!,
+		new_point2(2.0, 0.0, m)!,
+		new_point2(1.0, 0.0, m)!,
+		new_point2(0.0, 0.0, m)!,
+		new_point2(0.0, 3.0, m)!,
+		new_point2(2.5, 3.0, m)!,
+	]
+	defer {
+		unsafe { rect_cw_col_v.free() }
+	}
+	mut rect_cw := new_polygon2(rect_cw_col_v)!
+	defer {
+		rect_cw.destroy()
+	}
+	assert_convex_bool(&rect_cw, true)!
+	assert rect_cw.winding()! == .clockwise
+	diam_cw := rect_cw.diameter()!
+	assert diam_cw.distance()!.value() == diam.distance()!.value()
+	assert diam_cw.point_a().x() == 0.0 && diam_cw.point_a().y() == 0.0
+	assert diam_cw.point_b().x() == 4.0 && diam_cw.point_b().y() == 3.0
+	w_cw := rect_cw.width()!
+	assert w_cw.distance()!.value() == w.distance()!.value()
+	assert w_cw.edge_start().x() == 0.0 && w_cw.edge_end().x() == 4.0
+	obb_cw := rect_cw.min_area_bounding_box()!
+	assert obb_cw.area()!.value() == obb_a.area()!.value()
+	assert obb_cw.angle_rad() == obb_a.angle_rad()
+
+	// 3. 45-degree rotated rectangle in km: OBB area (12 km^2) << AABB area (25 km^2) and unit preserved.
+	rot45_v := [
+		new_point2(0.0, 0.0, km)!,
+		new_point2(3.0, 3.0, km)!,
+		new_point2(1.0, 5.0, km)!,
+		new_point2(-2.0, 2.0, km)!,
+	]
+	defer {
+		unsafe { rot45_v.free() }
+	}
+	mut rot45 := new_polygon2(rot45_v)!
+	defer {
+		rot45.destroy()
+	}
+	r45_d := rot45.diameter()!
+	r45_w := rot45.width()!
+	r45_a := rot45.min_area_bounding_box()!
+	r45_p := rot45.min_perimeter_bounding_box()!
+	assert r45_d.unit().scale() == km.scale()
+	assert r45_w.unit().scale() == km.scale()
+	assert r45_a.unit().scale() == km.scale()
+	assert math.abs(r45_d.distance()!.value() - math.sqrt(26.0)) < 1e-12
+	assert math.abs(r45_w.distance()!.value() - 2.0 * math.sqrt(2.0)) < 1e-12
+	assert math.abs(r45_a.area()!.value() - 12.0) < 1e-12
+	assert math.abs(r45_a.area()!.unit().scale() - 1e6) < 1e-6
+	assert math.abs(r45_p.perimeter()!.value() - 10.0 * math.sqrt(2.0)) < 1e-12
+	assert math.abs(r45_a.angle_rad() - math.pi * 0.25) < 1e-12
+
+	// 4. Convex quad where min-area OBB (area 50.0, perim 30.0) != min-perimeter OBB (perim ~29.981, area 50.4).
+	quad_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(10.0, 0.0, m)!,
+		new_point2(8.0, 4.0, m)!,
+		new_point2(1.0, 5.0, m)!,
+	]
+	defer {
+		unsafe { quad_v.free() }
+	}
+	mut quad := new_polygon2(quad_v)!
+	defer {
+		quad.destroy()
+	}
+	qa := quad.min_area_bounding_box()!
+	qp := quad.min_perimeter_bounding_box()!
+	assert math.abs(qa.area()!.value() - 50.0) < 1e-12
+	assert math.abs(qa.perimeter()!.value() - 30.0) < 1e-12
+	assert math.abs(qp.area()!.value() - 50.4) < 1e-11
+	assert qp.perimeter()!.value() < 30.0 - 1e-2
+	assert qa.area()!.value() < qp.area()!.value()
+
+	// 5. Exact Exp512 near-tie diameter discrimination: hypot(1e8, 1) rounds to 1e8,
+	//    but exact squared distance selects true diagonal (0,0)-(1e8,1) over side (0,0)-(1e8,0).
+	thin_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(1e8, 0.0, m)!,
+		new_point2(1e8, 1.0, m)!,
+		new_point2(0.0, 1.0, m)!,
+	]
+	defer {
+		unsafe { thin_v.free() }
+	}
+	mut thin := new_polygon2(thin_v)!
+	defer {
+		thin.destroy()
+	}
+	td := thin.diameter()!
+	assert td.point_a().x() == 0.0 && td.point_a().y() == 0.0
+	assert td.point_b().x() == 1e8 && td.point_b().y() == 1.0
+
+	// 6. Extreme scales (1e-150, 1e+150) and large translation (2^52, 2^52).
+	big_s := 1e150
+	big_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(4.0 * big_s, 0.0, m)!,
+		new_point2(4.0 * big_s, 3.0 * big_s, m)!,
+		new_point2(0.0, 3.0 * big_s, m)!,
+	]
+	defer {
+		unsafe { big_v.free() }
+	}
+	mut p_big := new_polygon2(big_v)!
+	defer {
+		p_big.destroy()
+	}
+	assert math.abs(p_big.diameter()!.distance()!.value() - 5.0 * big_s) / (5.0 * big_s) < 1e-14
+	assert math.abs(p_big.width()!.distance()!.value() - 3.0 * big_s) / (3.0 * big_s) < 1e-14
+	big_obb := p_big.min_area_bounding_box()!
+	assert math.abs(big_obb.area()!.value() - 12e300) / 12e300 < 1e-14
+
+	tiny_s := 1e-150
+	tiny_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(4.0 * tiny_s, 0.0, m)!,
+		new_point2(4.0 * tiny_s, 3.0 * tiny_s, m)!,
+		new_point2(0.0, 3.0 * tiny_s, m)!,
+	]
+	defer {
+		unsafe { tiny_v.free() }
+	}
+	mut p_tiny := new_polygon2(tiny_v)!
+	defer {
+		p_tiny.destroy()
+	}
+	assert math.abs(p_tiny.diameter()!.distance()!.value() - 5.0 * tiny_s) / (5.0 * tiny_s) < 1e-14
+	assert math.abs(p_tiny.width()!.distance()!.value() - 3.0 * tiny_s) / (3.0 * tiny_s) < 1e-14
+	tiny_obb := p_tiny.min_area_bounding_box()!
+	assert math.abs(tiny_obb.area()!.value() - 12e-300) / 12e-300 < 1e-14
+
+	off := f64(i64(1) << 52)
+	tr_v := [
+		new_point2(off, off, m)!,
+		new_point2(off + 4.0, off, m)!,
+		new_point2(off, off + 3.0, m)!,
+	]
+	defer {
+		unsafe { tr_v.free() }
+	}
+	mut p_tr := new_polygon2(tr_v)!
+	defer {
+		p_tr.destroy()
+	}
+	assert math.abs(p_tr.diameter()!.distance()!.value() - 5.0) < 1e-12
+	assert math.abs(p_tr.width()!.distance()!.value() - 2.4) < 1e-12
+	assert math.abs(p_tr.min_area_bounding_box()!.area()!.value() - 12.0) < 1e-12
+}
+
+fn test_rotating_calipers_fail_closed() ! {
+	m := units.unit_meter()
+	km := units.unit_kilometer()
+
+	// 1. Non-convex L-shape and subtle concave indentation rejected with err_not_convex.
+	l_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(4.0, 0.0, m)!,
+		new_point2(4.0, 1.0, m)!,
+		new_point2(1.0, 1.0, m)!,
+		new_point2(1.0, 4.0, m)!,
+		new_point2(0.0, 4.0, m)!,
+	]
+	defer {
+		unsafe { l_v.free() }
+	}
+	mut l_poly := new_polygon2(l_v)!
+	defer {
+		l_poly.destroy()
+	}
+	assert_convex_bool(&l_poly, false)!
+	if _ := l_poly.diameter() {
+		assert false
+	} else {
+		expect_err_code(err, err_not_convex)
+	}
+	if _ := l_poly.width() {
+		assert false
+	} else {
+		expect_err_code(err, err_not_convex)
+	}
+	if _ := l_poly.min_area_bounding_box() {
+		assert false
+	} else {
+		expect_err_code(err, err_not_convex)
+	}
+	if _ := l_poly.min_perimeter_bounding_box() {
+		assert false
+	} else {
+		expect_err_code(err, err_not_convex)
+	}
+
+	// Subtle 1e-12 inward reflex indentation on bottom edge.
+	dent_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(2.0, 1e-12, m)!,
+		new_point2(4.0, 0.0, m)!,
+		new_point2(4.0, 4.0, m)!,
+		new_point2(0.0, 4.0, m)!,
+	]
+	defer {
+		unsafe { dent_v.free() }
+	}
+	mut dent := new_polygon2(dent_v)!
+	defer {
+		dent.destroy()
+	}
+	assert_convex_bool(&dent, false)!
+	if _ := dent.diameter() {
+		assert false
+	} else {
+		expect_err_code(err, err_not_convex)
+	}
+
+	// 2. Zero-value Polygon2{}, post-destroy Polygon2, and zero-value result structs fail closed.
+	zero_p := Polygon2{}
+	if _ := zero_p.is_convex() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	if _ := zero_p.diameter() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	if _ := zero_p.width() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	if _ := zero_p.min_area_bounding_box() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	if _ := zero_p.min_perimeter_bounding_box() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	assert !(PolygonDiameter{}).is_valid()
+	assert !(PolygonWidth{}).is_valid()
+	assert !(OrientedBox2{}).is_valid()
+	if _ := (PolygonDiameter{}).distance() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	if _ := (PolygonWidth{}).distance() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	if _ := (OrientedBox2{}).area() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	if _ := (OrientedBox2{}).perimeter() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	if _ := (OrientedBox2{}).width() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	if _ := (OrientedBox2{}).height() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	if _ := (OrientedBox2{}).corners() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	if _ := (OrientedBox2{}).bounds() {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+
+	// 3. Whitebox degenerate / NaN / duplicate / unit-mismatch / multi-winding star fail-closed checks.
+	mut bad_two := [new_point2(0.0, 0.0, m)!, new_point2(1.0, 0.0, m)!]
+	defer {
+		unsafe { bad_two.free() }
+	}
+	p_two := Polygon2{
+		vertices: bad_two
+		u:        m
+		valid:    true
+	}
+	if _ := p_two.diameter() {
+		assert false
+	} else {
+		expect_err_code(err, err_degenerate)
+	}
+
+	mut bad_col := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(1.0, 1.0, m)!,
+		new_point2(2.0, 2.0, m)!,
+	]
+	defer {
+		unsafe { bad_col.free() }
+	}
+	p_col := Polygon2{
+		vertices: bad_col
+		u:        m
+		valid:    true
+	}
+	if _ := p_col.min_area_bounding_box() {
+		assert false
+	} else {
+		expect_err_code(err, err_degenerate)
+	}
+
+	mut bad_dup := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(1.0, 0.0, m)!,
+		new_point2(1.0, 0.0, m)!,
+		new_point2(0.0, 1.0, m)!,
+	]
+	defer {
+		unsafe { bad_dup.free() }
+	}
+	p_dup := Polygon2{
+		vertices: bad_dup
+		u:        m
+		valid:    true
+	}
+	if _ := p_dup.width() {
+		assert false
+	} else {
+		expect_err_code(err, err_degenerate)
+	}
+
+	mut bad_nan := [
+		Point2{
+			xv:    math.nan()
+			yv:    0.0
+			u:     m
+			valid: true
+		},
+		new_point2(1.0, 0.0, m)!,
+		new_point2(0.0, 1.0, m)!,
+	]
+	defer {
+		unsafe { bad_nan.free() }
+	}
+	p_nan := Polygon2{
+		vertices: bad_nan
+		u:        m
+		valid:    true
+	}
+	if _ := p_nan.diameter() {
+		assert false
+	} else {
+		expect_err_code(err, err_invalid_coords)
+	}
+
+	mut bad_unit := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(1.0, 0.0, km)!,
+		new_point2(0.0, 1.0, m)!,
+	]
+	defer {
+		unsafe { bad_unit.free() }
+	}
+	p_unit := Polygon2{
+		vertices: bad_unit
+		u:        m
+		valid:    true
+	}
+	if _ := p_unit.diameter() {
+		assert false
+	} else {
+		expect_err_code(err, err_unit_mismatch)
+	}
+
+	// Self-intersecting pentagram (all turns CCW, turning number == 2 -> transitions == 4) rejected.
+	mut star_v := []Point2{len: 5}
+	defer {
+		unsafe { star_v.free() }
+	}
+	for k := 0; k < 5; k++ {
+		ang := 2.0 * math.pi * f64((k * 2) % 5) / 5.0
+		star_v[k] = new_point2(math.cos(ang), math.sin(ang), m)!
+	}
+	p_star := Polygon2{
+		vertices: star_v
+		u:        m
+		valid:    true
+	}
+	assert_convex_bool(&p_star, false)!
+	if _ := p_star.min_area_bounding_box() {
+		assert false
+	} else {
+		expect_err_code(err, err_not_convex)
+	}
+
+	// 4. Area overflow at 1e160: min_perimeter_bounding_box succeeds while area() fails closed.
+	ov_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(4e160, 0.0, m)!,
+		new_point2(4e160, 3e160, m)!,
+		new_point2(0.0, 3e160, m)!,
+	]
+	defer {
+		unsafe { ov_v.free() }
+	}
+	mut p_ov := new_polygon2(ov_v)!
+	defer {
+		p_ov.destroy()
+	}
+	ov_box := p_ov.min_perimeter_bounding_box()!
+	assert math.abs(ov_box.perimeter()!.value() - 14e160) / 14e160 < 1e-14
+	if _ := ov_box.area() {
+		assert false
+	} else {
+		expect_err_code(err, err_overflow)
+	}
+}
+
+fn test_rotating_calipers_review_regressions() ! {
+	m := units.unit_meter()
+
+	// 1. Determinant-one extreme needle triangles (unnormalized exact determinant):
+	//    A=(0,0), B=(N, N-1), C=(N+1, N) -> exact det = 1, area = 0.5, min OBB area = 1.0.
+	n1 := f64(134_217_733)
+	needle1_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(n1, n1 - 1.0, m)!,
+		new_point2(n1 + 1.0, n1, m)!,
+	]
+	defer {
+		unsafe { needle1_v.free() }
+	}
+	mut needle1 := new_polygon2(needle1_v)!
+	defer {
+		needle1.destroy()
+	}
+	expected_w1 := 1.0 / math.hypot(n1 + 1.0, n1)
+	w1 := needle1.width()!.distance()!.value()
+	assert math.abs(w1 - expected_w1) / expected_w1 < 1e-13
+	obb1 := needle1.min_area_bounding_box()!
+	assert math.abs(obb1.area()!.value() - 1.0) < 1e-12
+	// Distant corner at (N+1, N) has ULP > box height, so corners() must fail closed with err_overflow.
+	if _ := obb1.corners() {
+		assert false
+	} else {
+		expect_err_code(err, err_overflow)
+	}
+
+	n2 := f64(268_435_456)
+	needle2_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(n2, n2 - 1.0, m)!,
+		new_point2(n2 + 1.0, n2, m)!,
+	]
+	defer {
+		unsafe { needle2_v.free() }
+	}
+	mut needle2 := new_polygon2(needle2_v)!
+	defer {
+		needle2.destroy()
+	}
+	expected_w2 := 1.0 / math.hypot(n2 + 1.0, n2)
+	w2 := needle2.width()!.distance()!.value()
+	assert math.abs(w2 - expected_w2) / expected_w2 < 1e-13
+	obb2 := needle2.min_area_bounding_box()!
+	assert math.abs(obb2.area()!.value() - 1.0) < 1e-12
+
+	// 2^50-scale needle triangle: exact width despite 50-bit cancellation in normalized projection.
+	n50_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(968_943_390_787_624.0, 1_048_760_739_551_012.0, m)!,
+		new_point2(336_856_419_976_284.0, 364_605_189_008_681.0, m)!,
+	]
+	defer {
+		unsafe { n50_v.free() }
+	}
+	mut n50 := new_polygon2(n50_v)!
+	defer {
+		n50.destroy()
+	}
+	// Exact det = |968943390787624 * 364605189008681 - 1048760739551012 * 336856419976284| = 4958515164536.
+	expected_w50 := 4_958_515_164_536.0 / math.hypot(968_943_390_787_624.0, 1_048_760_739_551_012.0)
+	w50 := n50.width()!.distance()!.value()
+	assert math.abs(w50 - expected_w50) / expected_w50 < 1e-13
+
+	// 2. Translated corner collapse at T = 2^52 + 10: area/width/height exact, corners/bounds fail closed.
+	t52 := math.ldexp(1.0, 52) + 10.0
+	t52_v := [
+		new_point2(t52, t52, m)!,
+		new_point2(t52 + 2.0, t52 + 1.0, m)!,
+		new_point2(t52 + 3.0, t52 + 2.0, m)!,
+	]
+	defer {
+		unsafe { t52_v.free() }
+	}
+	mut p_t52 := new_polygon2(t52_v)!
+	defer {
+		p_t52.destroy()
+	}
+	box_t52 := p_t52.min_area_bounding_box()!
+	assert math.abs(box_t52.area()!.value() - 1.0) < 1e-12
+	assert math.abs(box_t52.width()!.value() - math.sqrt(13.0)) < 1e-12
+	assert math.abs(box_t52.height()!.value() - 1.0 / math.sqrt(13.0)) < 1e-12
+	if _ := box_t52.corners() {
+		assert false
+	} else {
+		expect_err_code(err, err_overflow)
+	}
+	if _ := box_t52.corner(0) {
+		assert false
+	} else {
+		expect_err_code(err, err_overflow)
+	}
+	if _ := box_t52.bounds() {
+		assert false
+	} else {
+		expect_err_code(err, err_overflow)
+	}
+
+	// 3. Subnormal diameter (u = 2^-1074): exact Exp32 comparison selects strictly longer OA over OB.
+	u := math.ldexp(1.0, -1074)
+	sub_d_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(15_861_310_656_087.0 * u, 36_720_822_761_359.0 * u, m)!,
+		new_point2(7_145_801_265_732.0 * u, 39_356_543_601_677.0 * u, m)!,
+	]
+	defer {
+		unsafe { sub_d_v.free() }
+	}
+	mut p_sub_d := new_polygon2(sub_d_v)!
+	defer {
+		p_sub_d.destroy()
+	}
+	sub_diam := p_sub_d.diameter()!
+	assert sub_diam.index_a() == 0 && sub_diam.index_b() == 1
+
+	// 4. Subnormal perimeter triangle (0,0), (7u,0), (0,6u): axis-aligned (26u) beats hypotenuse (28u).
+	sub_p_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(7.0 * u, 0.0, m)!,
+		new_point2(0.0, 6.0 * u, m)!,
+	]
+	defer {
+		unsafe { sub_p_v.free() }
+	}
+	mut p_sub_p := new_polygon2(sub_p_v)!
+	defer {
+		p_sub_p.destroy()
+	}
+	sub_p_box := p_sub_p.min_perimeter_bounding_box()!
+	assert sub_p_box.angle_rad() == 0.0
+	assert sub_p_box.width()!.value() == 7.0 * u && sub_p_box.height()!.value() == 6.0 * u
+
+	// 5. Clipped square at a = 8e307, d = 2e307: nonwinning overflowing bevel does not abort optimal query.
+	a_big := 8e307
+	d_big := 2e307
+	clip_v := [
+		new_point2(-a_big, -a_big, m)!,
+		new_point2(a_big, -a_big, m)!,
+		new_point2(a_big, a_big - d_big, m)!,
+		new_point2(a_big - d_big, a_big, m)!,
+		new_point2(-a_big, a_big, m)!,
+	]
+	defer {
+		unsafe { clip_v.free() }
+	}
+	mut p_clip := new_polygon2(clip_v)!
+	defer {
+		p_clip.destroy()
+	}
+	clip_w := p_clip.width()!.distance()!.value()
+	assert math.abs(clip_w - 1.6e308) / 1.6e308 < 1e-14
+	clip_obb_a := p_clip.min_area_bounding_box()!
+	clip_obb_p := p_clip.min_perimeter_bounding_box()!
+	assert math.abs(clip_obb_a.width()!.value() - 1.6e308) / 1.6e308 < 1e-14
+	assert math.abs(clip_obb_a.height()!.value() - 1.6e308) / 1.6e308 < 1e-14
+	assert clip_obb_a.angle_rad() == 0.0 && clip_obb_p.angle_rad() == 0.0
+	clip_cs := clip_obb_a.corners()!
+	assert clip_cs[0].x() == -a_big && clip_cs[2].x() == a_big
+
+	// 6. Exact rational tie-breaking for OBB area ((0,0),(6,0),(0,5)) and width ((0,0),(14,0),(7,24)).
+	tie_a_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(6.0, 0.0, m)!,
+		new_point2(0.0, 5.0, m)!,
+	]
+	defer {
+		unsafe { tie_a_v.free() }
+	}
+	mut p_tie_a := new_polygon2(tie_a_v)!
+	defer {
+		p_tie_a.destroy()
+	}
+	tie_box := p_tie_a.min_area_bounding_box()!
+	assert tie_box.angle_rad() == 0.0
+	assert math.abs(tie_box.area()!.value() - 30.0) < 1e-12
+	assert math.abs(tie_box.perimeter()!.value() - 22.0) < 1e-12
+
+	tie_w_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(14.0, 0.0, m)!,
+		new_point2(7.0, 24.0, m)!,
+	]
+	defer {
+		unsafe { tie_w_v.free() }
+	}
+	mut p_tie_w := new_polygon2(tie_w_v)!
+	defer {
+		p_tie_w.destroy()
+	}
+	tie_w := p_tie_w.width()!
+	assert math.abs(tie_w.distance()!.value() - 13.44) < 1e-12
+	// Smaller supporting-line angle (~1.2870 rad) must beat ~1.8546 rad.
+	assert tie_w.edge_start_index() == 2 && tie_w.edge_end_index() == 0
+
+	// 7. Mixed-aspect dyadic rectangle 2^500 x 1: diameter selects true diagonal without underflow.
+	big500 := math.ldexp(1.0, 500)
+	mix_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(big500, 0.0, m)!,
+		new_point2(big500, 1.0, m)!,
+		new_point2(0.0, 1.0, m)!,
+	]
+	defer {
+		unsafe { mix_v.free() }
+	}
+	mut p_mix := new_polygon2(mix_v)!
+	defer {
+		p_mix.destroy()
+	}
+	mix_d := p_mix.diameter()!
+	assert mix_d.index_a() == 0 && mix_d.index_b() == 2
+
+	// 8. Canonical axis/angle hemisphere consistency near pi (edge along (-1, +2^-56)).
+	eps56 := math.ldexp(1.0, -56)
+	near_pi_v := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(1.0, -eps56, m)!,
+		new_point2(1.0, 0.5, m)!,
+		new_point2(0.0, 0.5, m)!,
+	]
+	defer {
+		unsafe { near_pi_v.free() }
+	}
+	mut p_npi := new_polygon2(near_pi_v)!
+	defer {
+		p_npi.destroy()
+	}
+	npi_box := p_npi.min_area_bounding_box()!
+	assert npi_box.angle_rad() >= 0.0 && npi_box.angle_rad() < math.pi
+	assert npi_box.axis_u_y() >= 0.0
 }

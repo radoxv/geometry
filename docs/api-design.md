@@ -53,7 +53,7 @@ error registry. Callers branch on `base.errors.code_of(err)` or
 
 | Module | Range | Error constants |
 | --- | --- | --- |
-| `geometry` | `180000..180999` | `180001` `err_invalid_unit`, `180002` `err_unit_mismatch`, `180003` `err_invalid_coords`, `180004` `err_uninitialized`, `180005` `err_invalid_config`, `180006` `err_degenerate`, `180007` `err_limit_exceeded`, `180008` `err_buffer_too_small`, `180009` `err_overflow`, `180010` `err_invariant_violation` |
+| `geometry` | `180000..180999` | `180001` `err_invalid_unit`, `180002` `err_unit_mismatch`, `180003` `err_invalid_coords`, `180004` `err_uninitialized`, `180005` `err_invalid_config`, `180006` `err_degenerate`, `180007` `err_limit_exceeded`, `180008` `err_buffer_too_small`, `180009` `err_overflow`, `180010` `err_invariant_violation`, `180011` `err_not_convex` |
 | `geometry.geo` | `181000..181999` | `181001` `err_invalid_crs`, `181002` `err_crs_mismatch`, `181003` `err_invalid_coords`, `181004` `err_uninitialized`, `181005` `err_invalid_config`, `181006` `err_invalid_geojson`, `181007` `err_limit_exceeded`, `181008` `err_buffer_too_small`, `181009` `err_io`, `181010` `err_convergence`, `181011` `err_overflow`, `181012` `err_out_of_bounds` |
 | `geometry.spatial` | `182000..182999` | `182001` `err_invalid_frame`, `182002` `err_frame_mismatch`, `182003` `err_unit_mismatch`, `182004` `err_invalid_unit`, `182005` `err_invalid_coords`, `182006` `err_uninitialized`, `182007` `err_invalid_policy`, `182008` `err_not_unit`, `182009` `err_not_orthogonal`, `182010` `err_invalid_determinant`, `182011` `err_out_of_bounds`, `182012` `err_buffer_too_small` |
 
