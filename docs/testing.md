@@ -55,7 +55,7 @@ Run `export V_C_ERROR_BUG_REPORT_DISABLED=1` and then:
 | `make lsan` | All 6 test suites + `examples/basic` compiled and executed directly under `-gc none` + GCC ASan/LSan/UBSan (`0 leaks`). |
 | `make lint` | Semantic `vlint.toml` v2 policy check (`gc_none = true`, `v_version` from `.v-version`). |
 | `make bridge-provenance` | SHA-256 verification of vendored `tools/drift/bridges/drift_v`. |
-| `make drift-check` / `make drift-gate` | DRIFT schema validation, 3 contracts / 36 cases, and contract mutant verification. |
+| `make drift-check` / `make drift-gate` | DRIFT schema validation, 3 contracts / 40 cases, and contract mutant verification. |
 | `make check` | Runs all targets above in sequence. |
 
 Opt-in test-adequacy replay: `make countergreen` requires external

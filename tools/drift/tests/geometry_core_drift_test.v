@@ -69,6 +69,11 @@ fn sort_ints(mut a []int) {
 	}
 }
 
+fn check_poly_is_convex_int(p &geometry.Polygon2) !int {
+	is_c := p.is_convex()!
+	return if is_c { 1 } else { 0 }
+}
+
 fn run_geometry_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	op := ctx.when_str(case_id, 'operation')!
 	m := units.unit_meter()
@@ -381,6 +386,180 @@ fn run_geometry_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'calipers_diameter_width' {
+			sa := decode_f64_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { sa.free() }
+			}
+			sb := decode_f64_samples(ctx.when_any(case_id, 'samples_b')!)!
+			defer {
+				unsafe { sb.free() }
+			}
+			va := [
+				geometry.new_point2(sa[0], sa[1], m)!,
+				geometry.new_point2(sa[2], sa[3], m)!,
+				geometry.new_point2(sa[4], sa[5], m)!,
+				geometry.new_point2(sa[6], sa[7], m)!,
+			]
+			defer {
+				unsafe { va.free() }
+			}
+			mut pa := geometry.new_polygon2(va)!
+			defer {
+				pa.destroy()
+			}
+			// CW with collinear perimeter midpoint on bottom edge.
+			va_cw := [
+				geometry.new_point2(sa[6], sa[7], m)!,
+				geometry.new_point2(sa[4], sa[5], m)!,
+				geometry.new_point2(sa[2], sa[3], m)!,
+				geometry.new_point2(0.5 * (sa[0] + sa[2]), 0.5 * (sa[1] + sa[3]), m)!,
+				geometry.new_point2(sa[0], sa[1], m)!,
+			]
+			defer {
+				unsafe { va_cw.free() }
+			}
+			mut pa_cw := geometry.new_polygon2(va_cw)!
+			defer {
+				pa_cw.destroy()
+			}
+			vb := [
+				geometry.new_point2(sb[0], sb[1], km)!,
+				geometry.new_point2(sb[2], sb[3], km)!,
+				geometry.new_point2(sb[4], sb[5], km)!,
+				geometry.new_point2(sb[6], sb[7], km)!,
+			]
+			defer {
+				unsafe { vb.free() }
+			}
+			mut pb := geometry.new_polygon2(vb)!
+			defer {
+				pb.destroy()
+			}
+			da := pa.diameter()!
+			da_cw := pa_cw.diameter()!
+			wa := pa.width()!
+			wa_cw := pa_cw.width()!
+			db := pb.diameter()!
+			wb := pb.width()!
+			c1 := check_poly_is_convex_int(&pa)!
+			c2 := check_poly_is_convex_int(&pa_cw)!
+			c3 := check_poly_is_convex_int(&pb)!
+			bool_out = c1 == 1 && c2 == 1 && c3 == 1
+				&& da.distance()!.value() == da_cw.distance()!.value()
+				&& wa.distance()!.value() == wa_cw.distance()!.value()
+				&& db.unit().scale() == km.scale() && wb.unit().scale() == km.scale()
+			text_out = 'd=${da.distance()!.value():.3f}|w=${wa.distance()!.value():.3f}|rot_d=${db.distance()!.value():.3f}|rot_w=${wb.distance()!.value():.3f}'
+		}
+		'calipers_min_obb' {
+			sa := decode_f64_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { sa.free() }
+			}
+			sb := decode_f64_samples(ctx.when_any(case_id, 'samples_b')!)!
+			defer {
+				unsafe { sb.free() }
+			}
+			va := [
+				geometry.new_point2(sa[0], sa[1], m)!,
+				geometry.new_point2(sa[2], sa[3], m)!,
+				geometry.new_point2(sa[4], sa[5], m)!,
+				geometry.new_point2(sa[6], sa[7], m)!,
+			]
+			defer {
+				unsafe { va.free() }
+			}
+			mut pa := geometry.new_polygon2(va)!
+			defer {
+				pa.destroy()
+			}
+			vb := [
+				geometry.new_point2(sb[0], sb[1], km)!,
+				geometry.new_point2(sb[2], sb[3], km)!,
+				geometry.new_point2(sb[4], sb[5], km)!,
+				geometry.new_point2(sb[6], sb[7], km)!,
+			]
+			defer {
+				unsafe { vb.free() }
+			}
+			mut pb := geometry.new_polygon2(vb)!
+			defer {
+				pb.destroy()
+			}
+			oa := pa.min_area_bounding_box()!
+			obp := pa.min_perimeter_bounding_box()!
+			ob := pb.min_area_bounding_box()!
+			a_oa := oa.area()!
+			p_oa := oa.perimeter()!
+			a_op := obp.area()!
+			p_op := obp.perimeter()!
+			a_ob := ob.area()!
+			p_ob := ob.perimeter()!
+			aabb_b := pb.bounds()!.area()!
+			bool_out = a_oa.value() < a_op.value() && p_op.value() < p_oa.value()
+				&& a_ob.value() < aabb_b.value() && a_ob.unit().dimension().length == 2
+				&& ob.unit().scale() == km.scale()
+			text_out = 'min_a=${a_oa.value():.3f}/${p_oa.value():.3f}|min_p=${a_op.value():.3f}/${p_op.value():.3f}|rot_a=${a_ob.value():.3f}/${p_ob.value():.3f}'
+		}
+		'calipers_non_convex' {
+			s := decode_f64_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { s.free() }
+			}
+			n := s.len / 2
+			mut verts := []geometry.Point2{len: n}
+			defer {
+				unsafe { verts.free() }
+			}
+			for i := 0; i < n; i++ {
+				verts[i] = geometry.new_point2(s[2 * i], s[2 * i + 1], m)!
+			}
+			mut poly := geometry.new_polygon2(verts)!
+			defer {
+				poly.destroy()
+			}
+			bool_out = check_poly_is_convex_int(&poly)! == 1
+			if _ := poly.diameter() {
+			} else {
+				c_d := errors.code_of(err)
+				cat_d := errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+				if _ := poly.min_area_bounding_box() {
+					return error('expected min_area_bounding_box to reject non-convex polygon')
+				} else {
+					c_a := errors.code_of(err)
+					errors.destroy_error(err)
+					if c_d != c_a {
+						return error('inconsistent non-convex error codes')
+					}
+					ok = false
+					err_code = '${c_d}'
+					category = cat_d
+				}
+			}
+		}
+		'calipers_zero_value' {
+			zp := geometry.Polygon2{}
+			bool_out = (geometry.OrientedBox2{}).is_valid()
+			if _ := zp.diameter() {
+			} else {
+				c_p := errors.code_of(err)
+				cat_p := errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+				if _ := (geometry.OrientedBox2{}).area() {
+					return error('expected zero OrientedBox2.area to fail closed')
+				} else {
+					c_b := errors.code_of(err)
+					errors.destroy_error(err)
+					if c_p != c_b {
+						return error('inconsistent zero-value error codes')
+					}
+					ok = false
+					err_code = '${c_p}'
+					category = cat_p
+				}
+			}
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -448,6 +627,10 @@ fn test_geometry_core_contract() ! {
 		'grid-max-items-limit-atomic-rejected',
 		'rtree-containment-morton-bulk-and-knn',
 		'zero-value-point-fail-closed',
+		'calipers-convex-diameter-and-width',
+		'calipers-min-area-and-min-perimeter-obb',
+		'calipers-non-convex-polygon-rejected',
+		'calipers-zero-value-polygon-rejected',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'geometry-core'

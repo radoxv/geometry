@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "geometry-core"
-intent = "Verify explicit-unit Point2/Point3 hypot distance and unit-mismatch rejection, Bounds2 min<=max validation and closed overlap/intersection, Shewchuk exact orient2d and incircle predicates near degeneracies, segment intersection and OGC Polygon2/convex_hull, negative-coordinate spatial-hashing Grid with atomic limits, 2D RTree parent-MBR containment invariant with Morton bulk loading and exact k-NN, and zero-value fail-closed behaviour in root module geometry."
+intent = "Verify explicit-unit Point2/Point3 hypot distance and unit-mismatch rejection, Bounds2 min<=max validation and closed overlap/intersection, Shewchuk exact orient2d and incircle predicates near degeneracies, segment intersection, OGC Polygon2/convex_hull, O(H) 0-heap rotating calipers (is_convex, diameter, width, min-area and min-perimeter OrientedBox2, non-convex and zero-value fail-closed rejection), negative-coordinate spatial-hashing Grid with atomic limits, 2D RTree parent-MBR containment invariant with Morton bulk loading and exact k-NN, and zero-value fail-closed behaviour in root module geometry."
 
 [use]
 profile = "geometry-api@1"
@@ -13,8 +13,8 @@ indirect = "none"
 
 [bind]
 code = [
-  "geometry.v", "predicates.v", "bounds.v", "polygon.v", "grid.v", "rtree.v", "geometry_test.v",
-  "geometry_laws_test.v",
+  "geometry.v", "predicates.v", "bounds.v", "polygon.v", "calipers.v", "grid.v", "rtree.v",
+  "geometry_test.v", "geometry_laws_test.v",
 ]
 
 [cases.point-hypot-distance-and-unit-convert]
@@ -137,6 +137,47 @@ when.operation = "zero_value_point_distance"
 then.ok = false
 then.error_code = "180004"
 then.category = "invalid_input"
+
+[cases.calipers-convex-diameter-and-width]
+at = ["unit"]
+writes = []
+when.operation = "calipers_diameter_width"
+when.samples = [0.0, 0.0, 4.0, 0.0, 4.0, 3.0, 0.0, 3.0]
+when.samples_b = [0.0, 0.0, 3.0, 3.0, 1.0, 5.0, -2.0, 2.0]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "d=5.000|w=3.000|rot_d=5.099|rot_w=2.828"
+
+[cases.calipers-min-area-and-min-perimeter-obb]
+at = ["unit"]
+writes = []
+when.operation = "calipers_min_obb"
+when.samples = [0.0, 0.0, 10.0, 0.0, 8.0, 4.0, 1.0, 5.0]
+when.samples_b = [0.0, 0.0, 3.0, 3.0, 1.0, 5.0, -2.0, 2.0]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "min_a=50.000/30.000|min_p=50.400/29.981|rot_a=12.000/14.142"
+
+[cases.calipers-non-convex-polygon-rejected]
+at = ["unit"]
+writes = []
+when.operation = "calipers_non_convex"
+when.samples = [0.0, 0.0, 4.0, 0.0, 4.0, 1.0, 1.0, 1.0, 1.0, 4.0, 0.0, 4.0]
+then.ok = false
+then.error_code = "180011"
+then.category = "invalid_input"
+then.bool_output = false
+
+[cases.calipers-zero-value-polygon-rejected]
+at = ["unit"]
+writes = []
+when.operation = "calipers_zero_value"
+then.ok = false
+then.error_code = "180004"
+then.category = "invalid_input"
+then.bool_output = false
 
 [approval]
 behavior_ref = "dr2b:7e6cb2229732"

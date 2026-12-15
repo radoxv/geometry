@@ -28,12 +28,23 @@ oracles.
    - Exact cocircular boundary: all 4 vertices of any axis-aligned rectangle or
      Pythagorean-triple circle return `.on_boundary`; strict inward/outward
      1-ULP perturbations return `.inside`/`.outside`.
-4. **Segment intersection & OGC `Polygon2` / `convex_hull` laws:**
+4. **Segment intersection, OGC `Polygon2` / `convex_hull`, and rotating calipers laws:**
    - Symmetry of `segment_intersection(s1, s2)` and `segment_intersection(s2, s1)`.
    - Convex hull idempotence: `convex_hull(hull.vertices)` preserves the exact
      hull vertex cycle and area; every input point is `.inside` or
      `.on_boundary` of the hull; input permutation invariance.
    - Polygon winding reversal negates `signed_area()` and preserves `area()`.
+   - **Rotating calipers `O(H^2)` differential oracle:** across acute/obtuse/
+     needle triangles, squares and rectangles with parallel opposite edges,
+     regular even and odd polygons (`H = 3..256`), weakly convex polygons with
+     collinear perimeter vertices, seeded random hulls, and extreme scales
+     (`1e-150`, `1e+150`), `O(H)` `diameter`, `width`, `min_area_bounding_box`,
+     and `min_perimeter_bounding_box` match the exhaustive `O(H^2)` all-pairs /
+     all-edge-directions oracle; every OBB encloses all vertices, touches all
+     4 sides, satisfies `width <= obb.height <= obb.width <= diameter`,
+     `poly.area <= min_area_obb.area <= min(2 * poly.area, aabb.area)`,
+     `poly.perimeter <= min_perim_obb.perimeter`, and is invariant under CW
+     reversal and cyclic vertex shifts.
 5. **Spatial index exact recall & structural invariants (`Grid[T]` & `RTree[T]`):**
    - **Differential oracle:** for random positive and **negative** coordinate
      boxes (straddling `x = 0`, `y = 0`, and cell boundaries `-k * cell_size`),

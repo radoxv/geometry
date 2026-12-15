@@ -24,7 +24,7 @@ explicit unit conversion.
 ## Public API Summary
 
 ### Primitives (`geometry.v`, `bounds.v`)
-- `pub const version = '0.1.0'`
+- `pub const version = '0.2.0'`
 - `Point2` (0-heap value): `new_point2(x, y, unit) !Point2`, `is_valid()`,
   `x()`, `y()`, `unit()`, `convert(target) !Point2`,
   `distance(other) !units.Quantity` (overflow/underflow-safe `math.hypot`).
@@ -79,6 +79,49 @@ floating-point sign.
   `destroy()`.
 - `convex_hull(points []Point2) !Polygon2` — Andrew's monotone chain using
   exact `orient2d` (rejects `< 3` non-collinear points with `err_degenerate`).
+
+### Rotating Calipers (`calipers.v`)
+All rotating-calipers operations run in `O(H)` time with strictly 0 heap
+allocations (operating solely on vertex indices over `Polygon2`), preserve
+explicit `units.Unit`, accept CCW or CW rings and weakly convex polygons with
+collinear perimeter vertices, handle parallel opposite edges exactly via
+Shewchuk `Exp16`/`Exp512` adaptive sign predicates, and fail closed with
+`err_not_convex` (`180011`) on non-convex polygons or `err_uninitialized`/
+`err_degenerate`/`err_invalid_coords`/`err_overflow` on invalid geometry.
+
+- `PolygonDiameter` (0-heap value): `is_valid()`, `point_a()`, `point_b()`,
+  `index_a()`, `index_b()`, `unit()`, `distance() !units.Quantity`.
+- `PolygonWidth` (0-heap value): `is_valid()`, `edge_start()`, `edge_end()`,
+  `antipodal_point()`, `edge_start_index()`, `edge_end_index()`,
+  `antipodal_index()`, `normal_x()`, `normal_y()`, `unit()`,
+  `distance() !units.Quantity`.
+- `OrientedBox2` (0-heap canonical value with `width >= height > 0`,
+  `angle_rad in [0, pi)` and `[0, pi/2)` when `width == height` in `f64`, CCW
+  corners `0..3`): `is_valid()`, `center()`, `axis_u_x()`, `axis_u_y()`,
+  `axis_v_x()`, `axis_v_y()`, `angle_rad()`, `unit()`, `width() !units.Quantity`,
+  `height() !units.Quantity`, `area() !units.Quantity` (`Dimension{length: 2}`),
+  `perimeter() !units.Quantity`, `corner(index int) !Point2`,
+  `corners() ![4]Point2`, `bounds() !Bounds2` (`corner`, `corners`, and
+  `bounds` fail closed with `err_overflow` if extreme translation or aspect
+  ratio collapses the four `f64` corners).
+- Methods on `&Polygon2`:
+  - `is_convex() !bool` — O(H) exact convexity and turning-number check (0 heap
+    allocations on both `true` and `false` outcomes).
+  - `diameter() !PolygonDiameter` — exact maximum vertex-pair distance with
+    component-sorted `Exp32` squared-distance near-tie resolution and canonical
+    lexicographical `(point_a, point_b)` tie-breaking.
+  - `width() !PolygonWidth` — minimum perpendicular distance between parallel
+    supporting lines via unnormalized exact-determinant scaling and exact
+    `Exp512` rational near-tie comparison with canonical supporting-line angle
+    tie-breaking.
+  - `min_area_bounding_box() !OrientedBox2` — minimum-area enclosing oriented
+    rectangle via unnormalized exact-determinant scaling and exact `Exp512`
+    rational near-tie comparison (tie-broken by perimeter, canonical angle, then
+    supporting edge).
+  - `min_perimeter_bounding_box() !OrientedBox2` — minimum-perimeter enclosing
+    oriented rectangle via unnormalized exact-determinant scaling and exact
+    `Exp512` rational near-tie comparison (tie-broken by area, canonical angle,
+    then supporting edge).
 
 ### Spatial Hashing `Grid[T]` (`grid.v`)
 - `GridConfig { cell_size f64, unit units.Unit, max_items int, bucket_count int, max_item_cells int, max_query_cells int }` with `validate() !`.
