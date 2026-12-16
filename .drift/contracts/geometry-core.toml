@@ -221,7 +221,7 @@ then.category = "invalid_input"
 then.bool_output = true
 
 [approval]
-behavior_ref = "dr2b:0272bcac80e0"
+behavior_ref = "dr2b:60285dde9edf"
 assurance_ref = "dr2a:6afe9b0e4d2f"
 by = "Lukasz Radkiewicz"
-at = 2026-12-15T00:42:45Z
+at = 2026-12-16T15:06:36Z

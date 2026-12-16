@@ -170,7 +170,7 @@ then.error_code = "181005"
 then.category = "invalid_input"
 
 [approval]
-behavior_ref = "dr2b:18b98e114884"
+behavior_ref = "dr2b:8f736f739b44"
 assurance_ref = "dr2a:cd121f83dfba"
 by = "Lukasz Radkiewicz"
-at = 2026-12-12T17:41:23Z
+at = 2026-12-16T15:06:36Z
