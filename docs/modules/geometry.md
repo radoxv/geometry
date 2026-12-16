@@ -24,7 +24,7 @@ explicit unit conversion.
 ## Public API Summary
 
 ### Primitives (`geometry.v`, `bounds.v`)
-- `pub const version = '0.2.0'`
+- `pub const version = '0.3.0'`
 - `Point2` (0-heap value): `new_point2(x, y, unit) !Point2`, `is_valid()`,
   `x()`, `y()`, `unit()`, `convert(target) !Point2`,
   `distance(other) !units.Quantity` (overflow/underflow-safe `math.hypot`).
@@ -68,7 +68,28 @@ floating-point sign.
   polygons with interior holes belong to `geometry.geo`): `new_polygon2(vertices []Point2) !Polygon2`
   validates `>= 3` vertices (trimming at most one closing duplicate when
   `len >= 4`), matching units, non-zero/non-backtracking edges, and simple
-  non-self-touching/non-self-intersecting ring using exact `orient2d`.
+  non-self-touching/non-self-intersecting ring using exact `orient2d`
+  (automatically accelerating duplicate and simplicity validation to
+  `O(N log N)` via sorted indices and exact Shamos–Hoey sweep for `n >= 32`,
+  matching the pairwise check on all rings with representable exact predicates).
+
+### Sweep-Line Segment Intersection (`sweep.v`)
+Exact multi-segment intersection detection and reporting backed by Shewchuk
+adaptive expansion predicates (handling vertical segments, horizontal segments,
+collinear overlaps, duplicate segments, shared endpoints, T-junctions,
+multi-way star junctions, and near-tangent coordinates without floating-point
+event-order corruption):
+
+- `SegmentPairIntersection` (0-heap value): `is_valid()`, `index_a() int`,
+  `index_b() int` (`index_a < index_b`), `intersection() SegmentIntersection`.
+- `has_segment_intersections(segments []Segment2) !bool` — `O(N log N)` exact
+  Shamos–Hoey detection.
+- `count_segment_intersections(segments []Segment2) !int` — `O((N + K) log N)`
+  exact Bentley–Ottmann pair count.
+- `find_segment_intersections_into(segments []Segment2, mut dst []SegmentPairIntersection) !int`
+  — `O((N + K) log N)` exact Bentley–Ottmann reporting in canonical ascending
+  `(index_a, index_b)` order; strictly error-atomic (leaves `dst` untouched on
+  `err_buffer_too_small`, invalid segments, unit mismatch, or predicate overflow).
 - Methods: `is_valid()`, `len()`, `unit()`, `vertices_view() []Point2`
   (read-only borrowed slice; never mutate or free), `bounds() !Bounds2`,
   `signed_area() !f64` (origin-shifted Neumaier compensated Shoelace via
@@ -137,13 +158,20 @@ Shewchuk `Exp16`/`Exp512` adaptive sign predicates, and fail closed with
   `destroy()`.
 
 ### 2D `RTree[T]` (`rtree.v`)
+- `enum BulkLoadPolicy { unset, morton, str }` (`.unset` fails closed with `err_invalid_config`).
 - `RTreeConfig { unit units.Unit, max_entries int, max_items int }`
   (`max_entries in 4..128`, `max_items > 0`) with `validate() !`.
 - `new_rtree[T](cfg RTreeConfig) !RTree[T]`: dynamic insertion with quadratic
   split and strict parent-contains-all-children MBR maintenance.
 - `bulk_load_rtree[T](cfg RTreeConfig, items []RTreeItem[T]) !RTree[T]`:
   quantizes centroids onto `[0, 65535]^2`, sorts by `collections.spatial.morton2`
-  Z-order code, and packs bottom-up into a balanced R-tree.
+  Z-order code, and packs bottom-up into a balanced R-tree (preserved unchanged).
+- `bulk_load_rtree_with_policy[T](cfg RTreeConfig, items []RTreeItem[T], policy BulkLoadPolicy) !RTree[T]`:
+  explicit opt-in bulk-loading supporting `.morton` (identical to
+  `bulk_load_rtree`) and `.str` (recursive Sort-Tile-Recursive X-slice / Y-tile
+  packing at every level, preserving original item insertion IDs for identical
+  `query_into` hit sets and `nearest_into` `(distance, orig_insertion_id)`
+  tie-breaking).
 - `insert(bounds Bounds2, item T) !`, `count_query(query Bounds2) !int`,
   `query_into(query Bounds2, mut dst []RTreeHit[T]) !int`,
   `nearest_into(point Point2, k int, mut dst []NearestHit[T]) !int` (exact

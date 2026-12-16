@@ -1,7 +1,8 @@
 // Module geometry provides explicit-unit 2D/3D Euclidean primitives, Shewchuk
-// exact adaptive geometric predicates, validated OGC 2D polygons and convex hulls,
-// unbounded negative-coordinate spatial hashing (Grid[T]), and a 2D R-tree with
-// Morton-ordered bulk loading and exact branch-and-bound k-NN search (RTree[T]).
+// exact adaptive geometric predicates, exact Shamos-Hoey and Bentley-Ottmann
+// sweep-line segment intersection, validated OGC 2D polygons and convex hulls,
+// O(H) rotating calipers, unbounded negative-coordinate spatial hashing (Grid[T]),
+// and a 2D R-tree with Morton/STR bulk loading and exact branch-and-bound k-NN (RTree[T]).
 module geometry
 
 import base.errors
@@ -9,7 +10,7 @@ import kernels.units
 import math
 
 // version is the current library release version matching v.mod.
-pub const version = '0.2.0'
+pub const version = '0.3.0'
 
 // Local stable error codes for root module geometry (180000..180999).
 pub const err_invalid_unit = 180001

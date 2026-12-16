@@ -636,14 +636,26 @@ fn validate_geodesic_inputs(a GeoPoint, b GeoPoint, model GeodesicModel) ! {
 	}
 }
 
-fn vincenty_inverse(lon1 f64, lat1 f64, lon2 f64, lat2 f64) !(f64, f64) {
+fn shortest_lon_diff_deg(lon1_deg f64, lon2_deg f64) f64 {
+	// Both inputs are in [-180, 180]. When spanning across the +-180 seam, compute distances to
+	// +-180 before summing so 179.99999999999997 - (-180.0) never rounds to 360.0 -> 0.0.
+	if lon1_deg < 0.0 && lon2_deg > 0.0 && (lon2_deg - lon1_deg) > 180.0 {
+		return -((180.0 + lon1_deg) + (180.0 - lon2_deg))
+	}
+	if lon2_deg < 0.0 && lon1_deg > 0.0 && (lon1_deg - lon2_deg) > 180.0 {
+		return (180.0 - lon1_deg) + (180.0 + lon2_deg)
+	}
+	return lon2_deg - lon1_deg
+}
+
+fn vincenty_inverse_core(dlon_rad f64, lat1 f64, lat2 f64) !(f64, f64, f64) {
 	u1 := math.atan((1.0 - wgs84_f) * math.tan(lat1))
 	u2 := math.atan((1.0 - wgs84_f) * math.tan(lat2))
 	sin_u1 := math.sin(u1)
 	cos_u1 := math.cos(u1)
 	sin_u2 := math.sin(u2)
 	cos_u2 := math.cos(u2)
-	l := wrap_lon_rad(lon2 - lon1)
+	l := wrap_lon_rad(dlon_rad)
 	mut lam := l
 	mut sin_sigma := 0.0
 	mut cos_sigma := 0.0
@@ -694,7 +706,122 @@ fn vincenty_inverse(lon1 f64, lat1 f64, lon2 f64, lat2 f64) !(f64, f64) {
 	if brg >= 2.0 * math.pi {
 		brg = 0.0
 	}
+	// First-variation sign of ds/d(lat2) along meridian lon2: proportional to cos(alpha_2)
+	// = (-sin(U1)*cos(U2) + cos(U1)*sin(U2)*cos(lam)) / sin(sigma) (Vincenty 1975 Eq. 21).
+	cos_a2_num := cos_u1 * sin_u2 * math.cos(lam) - sin_u1 * cos_u2
+	return s, brg, cos_a2_num
+}
+
+fn vincenty_inverse_dlon(dlon_rad f64, lat1 f64, lat2 f64) !(f64, f64) {
+	s, brg, _ := vincenty_inverse_core(dlon_rad, lat1, lat2)!
 	return s, brg
+}
+
+fn vincenty_dist_and_grad(lon1_deg f64, lat1_deg f64, lon2_deg f64, lat2_deg f64) !(f64, f64, f64) {
+	if (lat1_deg == 90.0 && lat2_deg == 90.0) || (lat1_deg == -90.0 && lat2_deg == -90.0) {
+		return 0.0, 0.0, 0.0
+	}
+	dlon_deg := shortest_lon_diff_deg(lon1_deg, lon2_deg)
+	dlat_deg := lat2_deg - lat1_deg
+	if dlon_deg == 0.0 && dlat_deg == 0.0 {
+		return 0.0, 0.0, 0.0
+	}
+	if math.abs(dlat_deg) < 1e-11 && math.abs(dlon_deg) < 1e-11 {
+		phi := 0.5 * (lat1_deg + lat2_deg) * deg_to_rad
+		sin_phi := math.sin(phi)
+		w := 1.0 - wgs84_e2 * sin_phi * sin_phi
+		m_rad := wgs84_a * (1.0 - wgs84_e2) / (w * math.sqrt(w))
+		n_rad := wgs84_a / math.sqrt(w)
+		d := math.hypot(m_rad * (dlat_deg * deg_to_rad), n_rad * math.cos(phi) * (dlon_deg * deg_to_rad))
+		return d, dlat_deg, dlat_deg
+	}
+	lat2_rad := lat2_deg * deg_to_rad
+	u2 := math.atan((1.0 - wgs84_f) * math.tan(lat2_rad))
+	cu2 := math.cos(u2)
+	s, _, cos_a2_num := vincenty_inverse_core(dlon_deg * deg_to_rad, lat1_deg * deg_to_rad,
+		lat2_rad)!
+	q := if cu2 > 1e-15 {
+		cos_a2_num / cu2
+	} else if cos_a2_num > 0.0 {
+		1e30
+	} else if cos_a2_num < 0.0 {
+		-1e30
+	} else {
+		0.0
+	}
+	return s, cos_a2_num, q
+}
+
+fn vincenty_inverse(lon1 f64, lat1 f64, lon2 f64, lat2 f64) !(f64, f64) {
+	return vincenty_inverse_dlon(lon2 - lon1, lat1, lat2)
+}
+
+fn geodesic_distance_raw(lon1_deg f64, lat1_deg f64, lon2_deg f64, lat2_deg f64, model GeodesicModel) !f64 {
+	if (lat1_deg == 90.0 && lat2_deg == 90.0) || (lat1_deg == -90.0 && lat2_deg == -90.0) {
+		return 0.0
+	}
+	mut a_lon := lon1_deg
+	mut a_lat := lat1_deg
+	mut b_lon := lon2_deg
+	mut b_lat := lat2_deg
+	if a_lat > b_lat || (a_lat == b_lat && a_lon > b_lon) {
+		a_lon, b_lon = b_lon, a_lon
+		a_lat, b_lat = b_lat, a_lat
+	}
+	// Seam-safe difference in degrees BEFORE radian scaling so distinct binary64 coordinates
+	// (including 29.0 vs 29.0+1 ULP and -180.0 vs 179.99999999999997) never collapse to 0.0.
+	dlon_deg := shortest_lon_diff_deg(a_lon, b_lon)
+	dlat_deg := b_lat - a_lat
+	if dlon_deg == 0.0 && dlat_deg == 0.0 {
+		return 0.0
+	}
+	lat1 := a_lat * deg_to_rad
+	lat2 := b_lat * deg_to_rad
+	dlon := dlon_deg * deg_to_rad
+	if model == .mean_sphere_haversine {
+		// Numerically stable spherical central angle (Vincenty spherical formula with cancellation-free
+		// near-zero sin(dlat) term and antipode-safe supplement for |dlon_deg| > 90 deg).
+		dlat := dlat_deg * deg_to_rad
+		sin_lat1 := math.sin(lat1)
+		cos_lat1 := math.cos(lat1)
+		sin_lat2 := math.sin(lat2)
+		cos_lat2 := math.cos(lat2)
+		abs_dlon_deg := math.abs(dlon_deg)
+		sin_dlon := if abs_dlon_deg > 90.0 {
+			s := math.sin((180.0 - abs_dlon_deg) * deg_to_rad)
+			if dlon_deg < 0.0 { -s } else { s }
+		} else {
+			math.sin(dlon)
+		}
+		cos_dlon := if abs_dlon_deg > 90.0 {
+			-math.cos((180.0 - abs_dlon_deg) * deg_to_rad)
+		} else {
+			math.cos(dlon)
+		}
+		sin_half_dlon := math.sin(dlon * 0.5)
+		term_x := cos_lat2 * sin_dlon
+		term_y := if abs_dlon_deg <= 90.0 {
+			math.sin(dlat) + 2.0 * sin_lat1 * cos_lat2 * sin_half_dlon * sin_half_dlon
+		} else {
+			cos_lat1 * sin_lat2 - sin_lat1 * cos_lat2 * cos_dlon
+		}
+		y := math.hypot(term_x, term_y)
+		x := sin_lat1 * sin_lat2 + cos_lat1 * cos_lat2 * cos_dlon
+		c := math.atan2(y, x)
+		return mean_earth_radius_m * c
+	}
+	// Preserve sub-ULP-in-radians latitude/longitude separations using exact local WGS 84 metric
+	// (avoids Vincenty sin_sigma == 0 false err_convergence when lat1_deg*deg_to_rad == lat2_deg*deg_to_rad).
+	if math.abs(dlat_deg) < 1e-11 && math.abs(dlon_deg) < 1e-11 {
+		phi := 0.5 * (a_lat + b_lat) * deg_to_rad
+		sin_phi := math.sin(phi)
+		w := 1.0 - wgs84_e2 * sin_phi * sin_phi
+		m_rad := wgs84_a * (1.0 - wgs84_e2) / (w * math.sqrt(w))
+		n_rad := wgs84_a / math.sqrt(w)
+		return math.hypot(m_rad * (dlat_deg * deg_to_rad), n_rad * math.cos(phi) * dlon)
+	}
+	s, _ := vincenty_inverse_dlon(dlon, lat1, lat2)!
+	return s
 }
 
 // geodesic_distance computes surface distance in meters between geographic WGS 84 points a and b
@@ -702,30 +829,12 @@ fn vincenty_inverse(lon1 f64, lat1 f64, lon2 f64, lat2 f64) !(f64, f64) {
 // near antipodal singularities — never silently falling back to sphere — or Haversine mean sphere).
 pub fn geodesic_distance(a GeoPoint, b GeoPoint, model GeodesicModel) !units.Quantity {
 	validate_geodesic_inputs(a, b, model)!
-	mut lon1, mut lat1 := extract_geographic_rad(a)
-	mut lon2, mut lat2 := extract_geographic_rad(b)
-	if lat1 > lat2 || (lat1 == lat2 && lon1 > lon2) {
-		tmp_lon := lon1
-		tmp_lat := lat1
-		lon1 = lon2
-		lat1 = lat2
-		lon2 = tmp_lon
-		lat2 = tmp_lat
-	}
-	dlon := wrap_lon_rad(lon2 - lon1)
-	if dlon == 0.0 && lat1 == lat2 {
-		return units.new_quantity(0.0, units.unit_meter())
-	}
-	if model == .mean_sphere_haversine {
-		dlat := lat2 - lat1
-		sin_dlat := math.sin(dlat * 0.5)
-		sin_dlon := math.sin(dlon * 0.5)
-		h := sin_dlat * sin_dlat + math.cos(lat1) * math.cos(lat2) * sin_dlon * sin_dlon
-		c := 2.0 * math.atan2(math.sqrt(h), math.sqrt(math.max(0.0, 1.0 - h)))
-		return units.new_quantity(mean_earth_radius_m * c, units.unit_meter())
-	}
-	s, _ := vincenty_inverse(lon1, lat1, lon2, lat2)!
-	return units.new_quantity(s, units.unit_meter())
+	lon1_deg := if a.crs_val.axis == .lon_lat { a.v0 } else { a.v1 }
+	lat1_deg := if a.crs_val.axis == .lon_lat { a.v1 } else { a.v0 }
+	lon2_deg := if b.crs_val.axis == .lon_lat { b.v0 } else { b.v1 }
+	lat2_deg := if b.crs_val.axis == .lon_lat { b.v1 } else { b.v0 }
+	d := geodesic_distance_raw(lon1_deg, lat1_deg, lon2_deg, lat2_deg, model)!
+	return units.new_quantity(d, units.unit_meter())
 }
 
 // initial_bearing_rad computes the initial forward azimuth from a to b in [0, 2*pi) radians clockwise from north.

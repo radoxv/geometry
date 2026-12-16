@@ -991,3 +991,343 @@ fn check_integer_lattice_tie_law(mut rng SplitMix64, m units.Unit) ! {
 	assert oa_cw.angle_rad() == oa.angle_rad()
 	assert op_cw.angle_rad() == op.angle_rad()
 }
+
+fn brute_count_rtree_hits(items []RTreeItem[int], q Bounds2) !int {
+	mut cnt := 0
+	for it in items {
+		if it.bounds.intersects(q)! {
+			cnt++
+		}
+	}
+	return cnt
+}
+
+fn check_str_vs_morton_and_brute(items []RTreeItem[int], fanout int, mut rng SplitMix64, m units.Unit) ! {
+	n := items.len
+	cfg := RTreeConfig{
+		unit:        m
+		max_entries: fanout
+		max_items:   n
+	}
+	mut rt_m := bulk_load_rtree[int](cfg, items)!
+	defer {
+		rt_m.destroy()
+	}
+	mut rt_s := bulk_load_rtree_with_policy[int](cfg, items, .str)!
+	defer {
+		rt_s.destroy()
+	}
+	rt_m.verify_invariants()!
+	rt_s.verify_invariants()!
+
+	mut dst_m := []RTreeHit[int]{len: n}
+	mut dst_s := []RTreeHit[int]{len: n}
+	mut knn_m := []NearestHit[int]{len: 12}
+	mut knn_s := []NearestHit[int]{len: 12}
+	defer {
+		unsafe {
+			dst_m.free()
+			dst_s.free()
+			knn_m.free()
+			knn_s.free()
+		}
+	}
+	for _ in 0 .. 25 {
+		qx := rng.next_f64_range(-100.0, 100.0)
+		qy := rng.next_f64_range(-100.0, 100.0)
+		qw := rng.next_f64_range(1.0, 40.0)
+		qh := rng.next_f64_range(1.0, 40.0)
+		q := new_bounds2(qx, qy, qx + qw, qy + qh, m)!
+		brute_cnt := brute_count_rtree_hits(items, q)!
+		nm := rt_m.query_into(q, mut dst_m)!
+		ns := rt_s.query_into(q, mut dst_s)!
+		assert nm == brute_cnt && ns == brute_cnt
+		assert rt_s.count_query(q)! == brute_cnt
+		mut ids_m := []int{len: nm}
+		mut ids_s := []int{len: ns}
+		for i := 0; i < nm; i++ {
+			ids_m[i] = dst_m[i].item
+			ids_s[i] = dst_s[i].item
+		}
+		sort_int_slice(mut ids_m)
+		sort_int_slice(mut ids_s)
+		for i := 0; i < nm; i++ {
+			assert ids_m[i] == ids_s[i]
+		}
+		unsafe {
+			ids_m.free()
+			ids_s.free()
+		}
+		pt := new_point2(qx, qy, m)!
+		km := rt_m.nearest_into(pt, 12, mut knn_m)!
+		ks := rt_s.nearest_into(pt, 12, mut knn_s)!
+		assert km == ks
+		for i := 0; i < km; i++ {
+			assert knn_m[i].item == knn_s[i].item && knn_m[i].distance == knn_s[i].distance
+		}
+	}
+}
+
+fn sort_int_slice(mut a []int) {
+	for i := 1; i < a.len; i++ {
+		key := a[i]
+		mut j := i - 1
+		for j >= 0 && a[j] > key {
+			a[j + 1] = a[j]
+			j--
+		}
+		a[j + 1] = key
+	}
+}
+
+fn run_str_dist_trial(dist_kind int, n int, mut rng SplitMix64, m units.Unit) ! {
+	mut items := []RTreeItem[int]{len: n}
+	defer {
+		unsafe { items.free() }
+	}
+	for i := 0; i < n; i++ {
+		mut x0 := 0.0
+		mut y0 := 0.0
+		mut w := 0.0
+		mut h := 0.0
+		if dist_kind == 0 {
+			x0 = rng.next_f64_range(-100.0, 100.0)
+			y0 = rng.next_f64_range(-100.0, 100.0)
+			w = rng.next_f64_range(0.0, 12.0)
+			h = rng.next_f64_range(0.0, 12.0)
+		} else if dist_kind == 1 {
+			cx := f64((i % 4) * 50 - 75)
+			cy := f64(((i / 4) % 4) * 50 - 75)
+			x0 = cx + rng.next_f64_range(-8.0, 8.0)
+			y0 = cy + rng.next_f64_range(-8.0, 8.0)
+			w = rng.next_f64_range(0.1, 4.0)
+			h = rng.next_f64_range(0.1, 4.0)
+		} else {
+			u := rng.next_f64_range(0.0, 1.0)
+			v := rng.next_f64_range(0.0, 1.0)
+			x0 = (u * u * u) * 200.0 - 100.0
+			y0 = (v * v * v) * 200.0 - 100.0
+			w = if (i & 1) == 0 { rng.next_f64_range(5.0, 40.0) } else { 0.5 }
+			h = if (i & 1) == 0 { 0.5 } else { rng.next_f64_range(5.0, 40.0) }
+		}
+		items[i] = RTreeItem[int]{
+			bounds: new_bounds2(x0, y0, x0 + w, y0 + h, m)!
+			item:   i
+		}
+	}
+	fanouts := [4, 8, 16]!
+	for f in fanouts {
+		check_str_vs_morton_and_brute(items, f, mut rng, m)!
+	}
+}
+
+fn test_law_rtree_str_differential_oracle() ! {
+	m := units.unit_meter()
+	mut rng := SplitMix64{
+		state: u64(0x38383838abcdef01)
+	}
+	for dist_kind := 0; dist_kind < 3; dist_kind++ {
+		run_str_dist_trial(dist_kind, 200, mut rng, m)!
+	}
+}
+
+fn check_sweep_has_int(segs []Segment2) !int {
+	h := has_segment_intersections(segs)!
+	return if h { 1 } else { 0 }
+}
+
+fn verify_sweep_against_brute(segs []Segment2) ! {
+	n := segs.len
+	mut exp_a := []int{cap: 64}
+	mut exp_b := []int{cap: 64}
+	mut exp_k := []SegmentIntersectionKind{cap: 64}
+	defer {
+		unsafe {
+			exp_a.free()
+			exp_b.free()
+			exp_k.free()
+		}
+	}
+	for i := 0; i < n; i++ {
+		for j := i + 1; j < n; j++ {
+			inter := segment_intersection(segs[i], segs[j])!
+			if inter.kind() != .disjoint {
+				if exp_a.len == exp_a.cap {
+					nc := exp_a.cap * 2
+					mut na := []int{cap: nc}
+					mut nb := []int{cap: nc}
+					mut nk := []SegmentIntersectionKind{cap: nc}
+					for t := 0; t < exp_a.len; t++ {
+						na << exp_a[t]
+						nb << exp_b[t]
+						nk << exp_k[t]
+					}
+					unsafe {
+						exp_a.free()
+						exp_b.free()
+						exp_k.free()
+						exp_a = na
+						exp_b = nb
+						exp_k = nk
+					}
+				}
+				exp_a << i
+				exp_b << j
+				exp_k << inter.kind()
+			}
+		}
+	}
+	has_i := check_sweep_has_int(segs)!
+	assert (has_i != 0) == (exp_a.len > 0)
+	cnt := count_segment_intersections(segs)!
+	assert cnt == exp_a.len
+	mut dst := []SegmentPairIntersection{len: exp_a.len + 1}
+	defer {
+		unsafe { dst.free() }
+	}
+	got := find_segment_intersections_into(segs, mut dst)!
+	assert got == exp_a.len
+	for k := 0; k < got; k++ {
+		assert dst[k].is_valid()
+		assert dst[k].index_a() == exp_a[k] && dst[k].index_b() == exp_b[k]
+		assert dst[k].intersection().kind() == exp_k[k]
+	}
+}
+
+fn brute_ring_simple(verts []Point2) !int {
+	n := verts.len
+	for i := 0; i < n; i++ {
+		s1 := new_segment2(verts[i], verts[(i + 1) % n])!
+		for j := i + 2; j < n; j++ {
+			if i == 0 && j == n - 1 {
+				continue
+			}
+			s2 := new_segment2(verts[j], verts[(j + 1) % n])!
+			inter := segment_intersection(s1, s2)!
+			if inter.kind() != .disjoint {
+				return 0
+			}
+		}
+	}
+	return 1
+}
+
+fn run_sweep_star_and_near_trials(m units.Unit) ! {
+	mut star := []Segment2{len: 40}
+	defer {
+		unsafe { star.free() }
+	}
+	for i := 0; i < 36; i++ {
+		ang := f64(i) * math.pi / 36.0
+		c := math.cos(ang) * 10.0
+		s := math.sin(ang) * 10.0
+		star[i] = new_segment2(new_point2(-c, -s, m)!, new_point2(c, s, m)!)!
+	}
+	star[36] = new_segment2(new_point2(0.0, -15.0, m)!, new_point2(0.0, 15.0, m)!)!
+	star[37] = new_segment2(new_point2(-15.0, 0.0, m)!, new_point2(15.0, 0.0, m)!)!
+	star[38] = new_segment2(new_point2(5.0, -15.0, m)!, new_point2(5.0, 15.0, m)!)!
+	star[39] = new_segment2(new_point2(-15.0, 5.0, m)!, new_point2(15.0, 5.0, m)!)!
+	verify_sweep_against_brute(star)!
+
+	mut near := []Segment2{len: 40}
+	defer {
+		unsafe { near.free() }
+	}
+	base := 1e12
+	for i := 0; i < 20; i++ {
+		eps := f64(i) * 1e-3
+		near[i] = new_segment2(new_point2(base, base + eps, m)!, new_point2(base + 10.0, base +
+			10.0 + eps * 0.5, m)!)!
+		near[20 + i] = new_segment2(new_point2(base, base + 10.0 - eps, m)!, new_point2(base + 10.0,
+			base + eps * 0.7, m)!)!
+	}
+	verify_sweep_against_brute(near)!
+}
+
+fn run_sweep_random_trial(trial int, mut rng SplitMix64, m units.Unit) ! {
+	n := 36 + (trial % 5) * 5
+	mode := trial % 4
+	mut segs := []Segment2{len: n}
+	defer {
+		unsafe { segs.free() }
+	}
+	for i := 0; i < n; i++ {
+		mut x1 := 0.0
+		mut y1 := 0.0
+		mut x2 := 0.0
+		mut y2 := 0.0
+		if mode == 0 {
+			x1 = f64(rng.next_i64_range(0, 9))
+			y1 = f64(rng.next_i64_range(0, 9))
+			x2 = f64(rng.next_i64_range(0, 9))
+			y2 = f64(rng.next_i64_range(0, 9))
+			if x1 == x2 && y1 == y2 {
+				x2 += 1.0
+			}
+		} else if mode == 1 {
+			x1 = rng.next_f64_range(-50.0, 50.0)
+			y1 = rng.next_f64_range(-50.0, 50.0)
+			x2 = x1 + rng.next_f64_range(-3.0, 3.0)
+			y2 = y1 + rng.next_f64_range(-3.0, 3.0)
+			if x1 == x2 && y1 == y2 {
+				x2 += 0.5
+			}
+		} else if mode == 2 {
+			x1 = rng.next_f64_range(-5.0, 5.0)
+			y1 = rng.next_f64_range(-5.0, 5.0)
+			x2 = rng.next_f64_range(-5.0, 5.0)
+			y2 = rng.next_f64_range(-5.0, 5.0)
+			if x1 == x2 && y1 == y2 {
+				x2 += 0.5
+			}
+		} else {
+			yoff := f64(i) * 0.25
+			x1 = 0.0
+			y1 = yoff
+			x2 = 50.0
+			y2 = 50.0 + yoff
+		}
+		segs[i] = new_segment2(new_point2(x1, y1, m)!, new_point2(x2, y2, m)!)!
+	}
+	verify_sweep_against_brute(segs)!
+}
+
+fn run_polygon_sweep_oracle_trial(trial int, mut rng SplitMix64, m units.Unit) ! {
+	n := 40 + (trial % 4) * 8
+	mut verts := []Point2{len: n}
+	defer {
+		unsafe { verts.free() }
+	}
+	for i := 0; i < n; i++ {
+		ang := 2.0 * math.pi * f64(i) / f64(n)
+		rad := 10.0 + rng.next_f64_range(0.0, 4.0)
+		verts[i] = new_point2(rad * math.cos(ang), rad * math.sin(ang), m)!
+	}
+	if (trial & 1) == 1 {
+		a := (trial * 7) % n
+		b := (a + 3) % n
+		verts[a], verts[b] = verts[b], verts[a]
+	}
+	exp_ok := brute_ring_simple(verts)! == 1
+	if mut p := new_polygon2(verts) {
+		p.destroy()
+		assert exp_ok
+	} else {
+		errors.destroy_error(err)
+		assert !exp_ok
+	}
+}
+
+fn test_law_sweep_line_differential_oracle() ! {
+	m := units.unit_meter()
+	mut rng := SplitMix64{
+		state: u64(0x39393939fedcba98)
+	}
+	run_sweep_star_and_near_trials(m)!
+	for trial := 0; trial < 32; trial++ {
+		run_sweep_random_trial(trial, mut rng, m)!
+	}
+	for trial := 0; trial < 24; trial++ {
+		run_polygon_sweep_oracle_trial(trial, mut rng, m)!
+	}
+}

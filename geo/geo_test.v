@@ -986,3 +986,648 @@ fn test_geo_phase4_regressions() {
 		rev_offsets.free()
 	}
 }
+
+fn assert_geo_bounds_contains(b GeoBounds, p GeoPoint) {
+	in_pf := b.contains(p) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert in_pf
+}
+
+fn test_geodesic_radius_bounds_and_spatial_index_query() {
+	c84 := crs_wgs84_lon_lat()
+	c4326 := crs_epsg4326()
+	c3857 := crs_epsg3857()
+
+	// 1. Fail-closed checks for geodesic_radius_bounds
+	if _ := geodesic_radius_bounds(GeoPoint{}, 1000.0, .wgs84_ellipsoid) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		errors.destroy_error(err)
+	}
+	wm_pt := new_geo_point(c3857, 0.0, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	if _ := geodesic_radius_bounds(wm_pt, 1000.0, .wgs84_ellipsoid) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_crs
+		errors.destroy_error(err)
+	}
+	eq := new_geo_point(c84, 0.0, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	if _ := geodesic_radius_bounds(eq, 1000.0, .unset) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	if _ := geodesic_radius_bounds(eq, -1.0, .wgs84_ellipsoid) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_coords
+		errors.destroy_error(err)
+	}
+	if _ := geodesic_radius_bounds(eq, math.nan(), .mean_sphere_haversine) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_coords
+		errors.destroy_error(err)
+	}
+
+	// 2. Equator N-S boundary M(0) = b^2/a < b:
+	//    100,000 m due north on WGS 84 reaches lat ~= 0.904368722 deg (> 100000/b ~= 0.901337 deg).
+	eq_north := new_geo_point(c84, 0.0, 0.904368722) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_eq_n := geodesic_distance(eq, eq_north, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_eq_n.value() <= 100000.0
+	pf_eq := geodesic_radius_bounds(eq, 100000.0, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert_geo_bounds_contains(pf_eq, eq_north)
+
+	// 3. Zero-radius at North Pole covers all longitudes [-180, 180] and matches coincident poles
+	np_a := new_geo_point(c84, 0.0, 90.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	np_b := new_geo_point(c84, 137.5, 90.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_poles := geodesic_distance(np_a, np_b, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_poles.value() == 0.0
+	pf_np0 := geodesic_radius_bounds(np_a, 0.0, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert pf_np0.west() == -180.0 && pf_np0.east() == 180.0 && pf_np0.south() == 90.0
+
+	// 4. Antimeridian wrap + poles + EPSG:4326 axis order + non-point GeoBounds meridian minimum
+	b_eq_n := new_geo_bounds(c84, 0.904368722, 0.904368722, 0.0, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	b_am_w := new_geo_bounds(c84, 0.0, 0.0, 179.9, 179.9) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	b_am_e := new_geo_bounds(c84, 0.0, 0.0, -179.9, -179.9) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	b_wrap_box := new_geo_bounds(c84, -1.0, 1.0, 179.8, -179.8) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	b_np := new_geo_bounds(c84, 90.0, 90.0, 137.5, 137.5) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	items := [
+		SpatialIndexItem[int]{
+			bounds: b_eq_n
+			item:   10
+		},
+		SpatialIndexItem[int]{
+			bounds: b_am_w
+			item:   20
+		},
+		SpatialIndexItem[int]{
+			bounds: b_am_e
+			item:   30
+		},
+		SpatialIndexItem[int]{
+			bounds: b_wrap_box
+			item:   40
+		},
+		SpatialIndexItem[int]{
+			bounds: b_np
+			item:   50
+		},
+	]
+	defer {
+		unsafe { items.free() }
+	}
+	cfg := SpatialIndexConfig{
+		crs:         c84
+		max_entries: 4
+		max_items:   16
+		order:       .hilbert
+	}
+	mut idx := bulk_load_spatial_index[int](cfg, items) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		idx.destroy()
+	}
+
+	mut dst := []GeoRadiusHit[int]{len: 8}
+	defer {
+		unsafe { dst.free() }
+	}
+	// Equator 100 km radius finds item 10
+	n_eq := idx.query_radius_into(eq, 100000.0, .wgs84_ellipsoid, mut dst) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert n_eq == 1 && dst[0].item == 10 && dst[0].distance_m <= 100000.0
+
+	// Antimeridian 50 km radius around (179.9, 0.0) finds wrap box (dist 0), self (dist 0), and -179.9 (~22.26 km)
+	am_center := new_geo_point(c84, 179.9, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	n_am := idx.query_radius_into(am_center, 50000.0, .wgs84_ellipsoid, mut dst) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert n_am == 3
+	assert dst[0].distance_m == 0.0 && dst[1].distance_m == 0.0
+	assert dst[0].item == 20 && dst[1].item == 40 && dst[2].item == 30
+	assert dst[2].distance_m > 22000.0 && dst[2].distance_m < 22500.0
+
+	// Zero-radius at North Pole (0, 90) finds item 50 at (137.5, 90)
+	n_np := idx.query_radius_into(np_a, 0.0, .wgs84_ellipsoid, mut dst) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert n_np == 1 && dst[0].item == 50 && dst[0].distance_m == 0.0
+
+	// CRS mismatch rejected
+	p4326 := new_geo_point(c4326, 0.0, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	if _ := idx.count_radius(p4326, 1000.0, .wgs84_ellipsoid) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_crs_mismatch
+		errors.destroy_error(err)
+	}
+
+	// Undersized dst fails atomically leaving sentinel untouched
+	sentinel := GeoRadiusHit[int]{
+		distance_m: -777.0
+		item:       -77
+	}
+	mut small_dst := [sentinel]
+	defer {
+		unsafe { small_dst.free() }
+	}
+	if _ := idx.query_radius_into(am_center, 50000.0, .wgs84_ellipsoid, mut small_dst) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_buffer_too_small
+		errors.destroy_error(err)
+	}
+	assert small_dst[0].item == -77 && small_dst[0].distance_m == -777.0
+
+	// 5. Vincenty antipodal err_convergence fails closed and leaves dst untouched
+	b_near := new_geo_bounds(c84, 0.0, 0.0, 0.01, 0.01) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	b_anti := new_geo_bounds(c84, 0.0, 0.0, 180.0, 180.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	anti_items := [
+		SpatialIndexItem[int]{
+			bounds: b_near
+			item:   1
+		},
+		SpatialIndexItem[int]{
+			bounds: b_anti
+			item:   2
+		},
+	]
+	defer {
+		unsafe { anti_items.free() }
+	}
+	mut anti_idx := bulk_load_spatial_index[int](cfg, anti_items) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		anti_idx.destroy()
+	}
+	mut anti_dst := [sentinel, sentinel]
+	defer {
+		unsafe { anti_dst.free() }
+	}
+	if _ := anti_idx.query_radius_into(eq, 25000000.0, .wgs84_ellipsoid, mut anti_dst) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_convergence
+		errors.destroy_error(err)
+	}
+	assert anti_dst[0].item == -77 && anti_dst[1].item == -77
+
+	// 6. Non-point GeoBounds meridian interior minimum (closer than south corner)
+	mid_box := new_geo_bounds(c84, 46.0, 55.0, 30.0, 40.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	c_mid := new_geo_point(c84, 0.0, 45.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	corner := new_geo_point(c84, 30.0, 46.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	models := [GeodesicModel.mean_sphere_haversine, GeodesicModel.wgs84_ellipsoid]!
+	for mod in models {
+		d_box := geodesic_distance_to_bounds(c_mid, mid_box, mod) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		d_cor := geodesic_distance(c_mid, corner, mod) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		assert d_box.value() < d_cor.value() - 1000.0
+	}
+}
+
+fn test_geodesic_radius_review_regressions() {
+	c84 := crs_wgs84_lon_lat()
+	cfg := SpatialIndexConfig{
+		crs:         c84
+		max_entries: 4
+		max_items:   8
+		order:       .hilbert
+	}
+
+	// 1. Near-quarter-circumference spherical prefilter (sin_ratio -> 1): zero false negatives.
+	eq := new_geo_point(c84, 0.0, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	pt_q := new_geo_point(c84, 89.99999925, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	rad_q := 10007557.150936864
+	d_q := geodesic_distance(eq, pt_q, .mean_sphere_haversine) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_q.value() <= rad_q
+	pf_q := geodesic_radius_bounds(eq, rad_q, .mean_sphere_haversine) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert_geo_bounds_contains(pf_q, pt_q)
+
+	// 2. Bimodal WGS 84 meridian minimum (center=(0,0), lon=89.9, lat in [-90,90]):
+	//    minimum is at lat ~= +-70.7 deg (~10,000,119.7 m < 10,001,000 m), NOT equator/poles.
+	merid_box := new_geo_bounds(c84, -90.0, 90.0, 89.9, 89.9) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_merid := geodesic_distance_to_bounds(eq, merid_box, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	witness60 := new_geo_point(c84, 89.9, 60.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_w60 := geodesic_distance(eq, witness60, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_merid.value() < d_w60.value() && d_merid.value() < 10000200.0
+	m_items := [
+		SpatialIndexItem[int]{
+			bounds: merid_box
+			item:   1
+		},
+	]
+	defer {
+		unsafe { m_items.free() }
+	}
+	mut idx_m := bulk_load_spatial_index[int](cfg, m_items) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		idx_m.destroy()
+	}
+	cnt_m := idx_m.count_radius(eq, 10001000.0, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert cnt_m == 1
+
+	// 3. Large item box with irrelevant far antipodal meridian must NOT fail with err_convergence.
+	wide_box := new_geo_bounds(c84, 0.0, 10.0, -10.0, 169.5) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	w_items := [
+		SpatialIndexItem[int]{
+			bounds: wide_box
+			item:   42
+		},
+	]
+	defer {
+		unsafe { w_items.free() }
+	}
+	mut idx_w := bulk_load_spatial_index[int](cfg, w_items) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		idx_w.destroy()
+	}
+	c_near_west := new_geo_point(c84, -10.5, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	cnt_w := idx_w.count_radius(c_near_west, 100000.0, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert cnt_w == 1
+
+	// 4. Zero-radius radian aliasing (29.0 vs 29.0 + 1 ULP): distinct degrees have distance > 0
+	//    and prefilter agrees with linear scan.
+	p29a := new_geo_point(c84, 29.0, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	p29b := new_geo_point(c84, 29.000000000000004, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d29_sph := geodesic_distance(p29a, p29b, .mean_sphere_haversine) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d29_ell := geodesic_distance(p29a, p29b, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d29_sph.value() > 0.0 && d29_ell.value() > 0.0
+
+	// 5. Near-antipodal spherical distance preserves millimeter resolution below pi*R.
+	near_anti := new_geo_point(c84, 179.9999995, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_na := geodesic_distance(eq, near_anti, .mean_sphere_haversine) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	half_circ := math.pi * mean_earth_radius_m
+	assert d_na.value() < half_circ - 0.05 && d_na.value() > half_circ - 0.06
+
+	// 6. Antimeridian ULP aliasing (-180 vs 179.99999999999997) and latitude ULP aliasing (29 vs 29+1 ULP):
+	//    both must return strictly positive distance under both models (no zero collapse or false err_convergence).
+	am_m180 := new_geo_point(c84, -180.0, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	am_near := new_geo_point(c84, 179.99999999999997, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_am_sph := geodesic_distance(am_m180, am_near, .mean_sphere_haversine) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_am_ell := geodesic_distance(am_m180, am_near, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_am_sph.value() > 0.0 && d_am_ell.value() > 0.0
+	lat29a := new_geo_point(c84, 0.0, 29.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	lat29b := new_geo_point(c84, 0.0, 29.000000000000004) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_lat_sph := geodesic_distance(lat29a, lat29b, .mean_sphere_haversine) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_lat_ell := geodesic_distance(lat29a, lat29b, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_lat_sph.value() > 0.0 && d_lat_ell.value() > 0.0
+
+	// 7. Near-quadrature asymmetric and bimodal WGS 84 meridians (exact derivative bisection
+	//    isolates all stationary minima, including both basins around the equator).
+	b_q1 := new_geo_bounds(c84, -24.0, 10.0, 89.705, 89.705) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_q1 := geodesic_distance_to_bounds(eq, b_q1, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	w_q1 := new_geo_point(c84, 89.705, -12.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	dw_q1 := geodesic_distance(eq, w_q1, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_q1.value() <= dw_q1.value() + 1e-6 && d_q1.value() < 9985907.0
+
+	c_q2 := new_geo_point(c84, 0.0, -0.00002) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	b_q2 := new_geo_bounds(c84, -29.0, 21.0, 89.6998, 89.6998) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_q2 := geodesic_distance_to_bounds(c_q2, b_q2, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	w_q2 := new_geo_point(c84, 89.6998, -6.2) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	dw_q2 := geodesic_distance(c_q2, w_q2, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_q2.value() <= dw_q2.value() + 1e-6 && d_q2.value() < 9985335.6
+
+	q_items := [
+		SpatialIndexItem[int]{
+			bounds: b_q1
+			item:   101
+		},
+		SpatialIndexItem[int]{
+			bounds: b_q2
+			item:   102
+		},
+	]
+	defer {
+		unsafe { q_items.free() }
+	}
+	mut idx_q := bulk_load_spatial_index[int](cfg, q_items) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		idx_q.destroy()
+	}
+	c_idx_q1 := idx_q.count_radius(eq, 9985907.0, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	c_idx_q2 := idx_q.count_radius(c_q2, 9985335.6, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert c_idx_q1 == 2 && c_idx_q2 == 1
+
+	// 8. Two stationary points inside one 5-degree grid interval (center=(0, 0.0167711),
+	//    bounds=[-45, -20] x [89.7619753, 89.7619753], radius=9992524.05 m):
+	//    q(lat) golden-section isolates the hidden minimum at -24.5 deg (9992524.027655 m).
+	c_q3 := new_geo_point(c84, 0.0, 0.0167711) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	b_q3 := new_geo_bounds(c84, -45.0, -20.0, 89.7619753, 89.7619753) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_q3 := geodesic_distance_to_bounds(c_q3, b_q3, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	w_q3 := new_geo_point(c84, 89.7619753, -24.5) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	dw_q3 := geodesic_distance(c_q3, w_q3, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_q3.value() <= dw_q3.value() + 1e-6 && d_q3.value() < 9992524.05
+	q3_items := [
+		SpatialIndexItem[int]{
+			bounds: b_q3
+			item:   103
+		},
+	]
+	defer {
+		unsafe { q3_items.free() }
+	}
+	mut idx_q3 := bulk_load_spatial_index[int](cfg, q3_items) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		idx_q3.destroy()
+	}
+	c_idx_q3 := idx_q3.count_radius(c_q3, 9992524.05, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert c_idx_q3 == 1
+}

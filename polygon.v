@@ -79,13 +79,7 @@ pub fn new_polygon2(vertices []Point2) !Polygon2 {
 	for i := 0; i < n; i++ {
 		verts[i] = vertices[i]
 	}
-	for i := 0; i < n; i++ {
-		for j := i + 1; j < n; j++ {
-			if verts[i].xv == verts[j].xv && verts[i].yv == verts[j].yv {
-				return errors.new_literal(err_degenerate, .invalid_input, 'polygon2 has duplicate vertices')
-			}
-		}
-	}
+	validate_polygon_vertices_unique(verts)!
 	for i := 0; i < n; i++ {
 		prev := verts[(i + n - 1) % n]
 		curr := verts[i]
@@ -101,19 +95,7 @@ pub fn new_polygon2(vertices []Point2) !Polygon2 {
 			}
 		}
 	}
-	for i := 0; i < n; i++ {
-		s1 := new_segment2(verts[i], verts[(i + 1) % n])!
-		for j := i + 2; j < n; j++ {
-			if i == 0 && j == n - 1 {
-				continue
-			}
-			s2 := new_segment2(verts[j], verts[(j + 1) % n])!
-			inter := segment_intersection(s1, s2)!
-			if inter.kind() != .disjoint {
-				return errors.new_literal(err_degenerate, .invalid_input, 'polygon2 ring is self-intersecting')
-			}
-		}
-	}
+	validate_polygon_ring_simple(verts)!
 	min_idx := extreme_min_index(verts)
 	turn := orient2d(verts[(min_idx + n - 1) % n], verts[min_idx], verts[(min_idx + 1) % n])!
 	if turn == .collinear {

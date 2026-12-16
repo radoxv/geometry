@@ -59,6 +59,15 @@ fn sort_geo_ints(mut a []int) {
 	}
 }
 
+fn decode_geo_f64_any(any_val json2.Any) !f64 {
+	match any_val {
+		f64 { return any_val }
+		i64 { return f64(any_val) }
+		int { return f64(any_val) }
+		else { return error('value is not numeric') }
+	}
+}
+
 fn run_geometry_geo_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	op := ctx.when_str(case_id, 'operation')!
 	crs84 := geo.crs_wgs84_lon_lat()
@@ -374,6 +383,127 @@ fn run_geometry_geo_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			index_after = 'len=${idx.len()}'
 			dst_after = 'id0=${dst[0].item}'
 		}
+		'geo_radius_search_globe' {
+			s := decode_geo_samples(ctx.when_any(case_id, 'samples')!)!
+			rad_eq := decode_geo_f64_any(ctx.when_any(case_id, 'float_input')!)!
+			defer {
+				unsafe { s.free() }
+			}
+			cfg := geo.SpatialIndexConfig{
+				crs:         crs84
+				max_entries: 4
+				max_items:   16
+				order:       .hilbert
+			}
+			items := [
+				geo.SpatialIndexItem[int]{
+					bounds: geo.new_geo_bounds(crs84, s[1], s[1], s[0], s[0])!
+					item:   10
+				},
+				geo.SpatialIndexItem[int]{
+					bounds: geo.new_geo_bounds(crs84, s[3], s[3], s[2], s[2])!
+					item:   20
+				},
+				geo.SpatialIndexItem[int]{
+					bounds: geo.new_geo_bounds(crs84, s[5], s[5], s[4], s[4])!
+					item:   30
+				},
+				geo.SpatialIndexItem[int]{
+					bounds: geo.new_geo_bounds(crs84, -1.0, 1.0, 179.8, -179.8)!
+					item:   40
+				},
+				geo.SpatialIndexItem[int]{
+					bounds: geo.new_geo_bounds(crs84, 90.0, 90.0, 137.5, 137.5)!
+					item:   50
+				},
+			]
+			defer {
+				unsafe { items.free() }
+			}
+			index_before = 'empty'
+			mut idx := geo.bulk_load_spatial_index[int](cfg, items)!
+			defer {
+				idx.destroy()
+			}
+			mut dst := []geo.GeoRadiusHit[int]{len: 8}
+			defer {
+				unsafe { dst.free() }
+			}
+			dst_before = 'id0=${dst[0].item}'
+			eq := geo.new_geo_point(crs84, 0.0, 0.0)!
+			n_eq := idx.query_radius_into(eq, rad_eq, .wgs84_ellipsoid, mut dst)!
+			eq_id := dst[0].item
+			am := geo.new_geo_point(crs84, s[2], s[3])!
+			c_am := idx.count_radius(am, 50000.0, .wgs84_ellipsoid)!
+			n_am := idx.query_radius_into(am, 50000.0, .wgs84_ellipsoid, mut dst)!
+			am0 := dst[0].item
+			am1 := dst[1].item
+			am2 := dst[2].item
+			np := geo.new_geo_point(crs84, 0.0, 90.0)!
+			n_np := idx.query_radius_into(np, 0.0, .wgs84_ellipsoid, mut dst)!
+			np_id := dst[0].item
+			int_out = i64(n_am)
+			bool_out = n_eq == 1 && n_am == c_am && n_np == 1 && dst[0].distance_m == 0.0
+			text_out = 'eq=${eq_id}|am=${am0},${am1},${am2}|np=${np_id}'
+			index_after = 'len=${idx.len()}'
+			dst_after = 'id0=${dst[0].item}'
+		}
+		'geo_radius_antipode_atomic' {
+			rad := decode_geo_f64_any(ctx.when_any(case_id, 'float_input')!)!
+			cfg := geo.SpatialIndexConfig{
+				crs:         crs84
+				max_entries: 4
+				max_items:   8
+				order:       .hilbert
+			}
+			items := [
+				geo.SpatialIndexItem[int]{
+					bounds: geo.new_geo_bounds(crs84, 0.0, 0.0, 0.01, 0.01)!
+					item:   1
+				},
+				geo.SpatialIndexItem[int]{
+					bounds: geo.new_geo_bounds(crs84, 0.0, 0.0, 180.0, 180.0)!
+					item:   2
+				},
+			]
+			defer {
+				unsafe { items.free() }
+			}
+			mut idx := geo.bulk_load_spatial_index[int](cfg, items)!
+			defer {
+				idx.destroy()
+			}
+			sentinel := geo.GeoRadiusHit[int]{
+				distance_m: -999.0
+				item:       -42
+			}
+			mut dst := [sentinel, sentinel]
+			defer {
+				unsafe { dst.free() }
+			}
+			dst_before = 'id0=${dst[0].item}'
+			eq := geo.new_geo_point(crs84, 0.0, 0.0)!
+			if _ := idx.query_radius_into(eq, rad, .wgs84_ellipsoid, mut dst) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			bool_out = dst[0].item == -42 && dst[1].item == -42 && dst[0].distance_m == -999.0
+			dst_after = 'id0=${dst[0].item}'
+		}
+		'geo_radius_bounds_unset' {
+			rad := decode_geo_f64_any(ctx.when_any(case_id, 'float_input')!)!
+			eq := geo.new_geo_point(crs84, 0.0, 0.0)!
+			if _ := geo.geodesic_radius_bounds(eq, rad, .unset) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -441,6 +571,9 @@ fn test_geometry_geo_contract() ! {
 		'geojson-max-features-limit-rejected',
 		'geojson-encode-undersized-dst-atomic-rejected',
 		'spatial-index-hilbert-antimeridian-exact-recall',
+		'geo-radius-search-equator-poles-antimeridian',
+		'geo-radius-search-antipode-convergence-atomic-rejected',
+		'geo-radius-bounds-unset-model-rejected',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'geometry-geo'

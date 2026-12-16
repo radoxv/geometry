@@ -54,7 +54,18 @@ oracles.
      `bulk_load`, `RTree.verify_invariants()` proves every parent node MBR
      contains all child node MBRs and all leaves lie at uniform depth.
    - **Exact k-NN oracle:** `RTree.nearest_into(p, k)` matches brute-force sorted
-     exact AABB distances in ascending distance order.
+     exact AABB distances in ascending distance order across both Morton and
+     `BulkLoadPolicy.str` bulk-loaded trees (preserving original insertion IDs
+     for deterministic equal-distance tie-breaking across uniform, clustered,
+     and skewed distributions).
+   - **Sweep-line differential oracle (`sweep.v` & `new_polygon2`):**
+     `has_segment_intersections`, `count_segment_intersections`, and
+     `find_segment_intersections_into` match `O(N^2)` exhaustive pairwise
+     `segment_intersection` across star junctions, vertical/horizontal/collinear
+     overlaps, duplicate segments, T-junctions, `1e12`-translated near-tangent
+     bundles, disjoint parallel diagonals, and seeded random integer/float sets;
+     large-ring (`N >= 32`) `new_polygon2` Shamos–Hoey validation matches the
+     `O(N^2)` ring oracle.
    - **Error atomicity:** failed `insert` or undersized `query_into` leaves
      container state and `dst` unchanged.
 
@@ -82,6 +93,14 @@ oracles.
    - `geo.SpatialIndex.query_into` returns the exact set of intersecting items
      compared to brute-force `GeoBounds.intersects`, including items and queries
      crossing the antimeridian, with zero duplicate hits.
+   - **Geodesic radius differential oracle (`geodesic_radius_bounds`,
+     `geodesic_distance_to_bounds`, `SpatialIndex.query_radius_into`):**
+     matches full linear geodesic scan with zero false negatives and exact
+     ascending `(distance_m, insertion_id)` ordering across the equator
+     (`M(0) = b^2/a < b` meridional curvature boundary), poles (`±90°`,
+     `±89.999°`), antimeridian (`±179.999°`, `±180°` seam), non-point
+     `GeoBounds` (meridian interior minimum), zero radius, and full-globe radii
+     under both `.mean_sphere_haversine` and `.wgs84_ellipsoid`.
    - Hilbert curve bijectivity: `unhilbert2(hilbert2(x, y, order), order) == (x, y)`
      and adjacent codes differ by Manhattan distance 1.
 4. **RFC 7946 GeoJSON round-trip:**

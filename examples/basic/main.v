@@ -220,7 +220,7 @@ fn run_spatial_module() ! {
 }
 
 fn run() ! {
-	assert geometry.version == '0.2.0'
+	assert geometry.version == '0.3.0'
 	run_core_geometry()!
 	run_geo_crs_and_bounds()!
 	run_geo_index_and_geojson()!
