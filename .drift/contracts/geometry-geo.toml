@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "geometry-geo"
-intent = "Verify explicit-axis WGS 84 CRS transforms (CRS84, EPSG:4326, EPSG:3857 with pole rejection, WGS 84 UTM Kruger, EPSG:4978 ECEF, local ENU), WGS 84 ellipsoidal and spherical geodesics, antimeridian-aware GeoBounds containment/intersection/splitting, bounded RFC 7946 GeoJSON subset parsing/encoding via codec.json with malformed-ring and limit rejection, and Hilbert/Morton CRS-checked SpatialIndex across the antimeridian in module geometry.geo."
+intent = "Verify explicit-axis WGS 84 CRS transforms (CRS84, EPSG:4326, EPSG:3857 with pole rejection, WGS 84 UTM Kruger, EPSG:4978 ECEF, local ENU), WGS 84 ellipsoidal and spherical geodesics, antimeridian-aware GeoBounds containment/intersection/splitting, provably conservative geodesic bounding-box prefilter and exact radius search across equator/poles/antimeridian with atomic antipode error handling, bounded RFC 7946 GeoJSON subset parsing/encoding via codec.json with malformed-ring and limit rejection, and Hilbert/Morton CRS-checked SpatialIndex across the antimeridian in module geometry.geo."
 
 [use]
 profile = "geometry-api@1"
@@ -137,6 +137,37 @@ then.error_code = ""
 then.int_output = 2
 then.bool_output = true
 then.text_output = "hilbert_rt=1|hits=101,102"
+
+[cases.geo-radius-search-equator-poles-antimeridian]
+at = ["unit"]
+writes = ["index", "dst"]
+when.operation = "geo_radius_search_globe"
+when.samples = [0.0, 0.904368722, 179.9, 0.0, -179.9, 0.0]
+when.float_input = 100000.0
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.bool_output = true
+then.text_output = "eq=10|am=20,40,30|np=50"
+
+[cases.geo-radius-search-antipode-convergence-atomic-rejected]
+at = ["unit"]
+writes = []
+when.operation = "geo_radius_antipode_atomic"
+when.float_input = 25000000.0
+then.ok = false
+then.error_code = "181010"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.geo-radius-bounds-unset-model-rejected]
+at = ["unit"]
+writes = []
+when.operation = "geo_radius_bounds_unset"
+when.float_input = 1000.0
+then.ok = false
+then.error_code = "181005"
+then.category = "invalid_input"
 
 [approval]
 behavior_ref = "dr2b:18b98e114884"

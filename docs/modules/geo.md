@@ -66,6 +66,16 @@ on `codec.json`, and a native degree-domain Hilbert/Morton `SpatialIndex[T]`.
   `crosses_antimeridian() bool`, `contains(p GeoPoint) !bool`,
   `intersects(other GeoBounds) !bool`,
   `split_antimeridian() !(GeoBounds, GeoBounds, bool)` (returns `(west_part, east_part, has_second)`).
+- `geodesic_radius_bounds(center GeoPoint, radius_m f64, model GeodesicModel) !GeoBounds`
+  (0-heap provably conservative antimeridian- and pole-aware bounding-box
+  envelope using WGS 84 global meridional curvature lower bound `M(0) = b^2/a`
+  so zero false negatives occur at the equator, poles `±90°`, or antimeridian
+  `±180°`).
+- `geodesic_distance_to_bounds(point GeoPoint, bounds GeoBounds, model GeodesicModel) !units.Quantity`
+  (exact minimum geodesic surface distance in meters from `point` to closed
+  `GeoBounds`: `0.0` when contained, single `geodesic_distance` fast path for
+  degenerate point boxes, and exact 4-edge/meridian-interior minimization for
+  general boxes).
 
 ### RFC 7946 GeoJSON Subset Adapter (`geo/geojson.v`)
 - `GeoJsonLimits` (contains `json_limits cjson.JsonLimits`, `max_features`,
@@ -106,8 +116,14 @@ on `codec.json`, and a native degree-domain Hilbert/Morton `SpatialIndex[T]`.
   `bulk_load_spatial_index[T](cfg SpatialIndexConfig, items []SpatialIndexItem[T]) !SpatialIndex[T]`.
 - `insert(bounds GeoBounds, item T) !`, `count_query(query GeoBounds) !int`,
   `query_into(query GeoBounds, mut dst []SpatialIndexHit[T]) !int`,
+  `count_radius(center GeoPoint, radius_m f64, model GeodesicModel) !int`,
+  `query_radius_into(center GeoPoint, radius_m f64, model GeodesicModel, mut dst []GeoRadiusHit[T]) !int`,
   `verify_invariants() !` — validates exact CRS tag match, extracts semantic
   `(lon, lat)` per `crs.axis_order()`, splits antimeridian-crossing items and
   queries transparently, handles `-180°/+180°` seam equivalence, deduplicates
-  hits by logical insertion ID, and leaves `dst` untouched on error.
+  hits by logical insertion ID, and leaves `dst` untouched on error (including
+  `err_buffer_too_small` and Vincenty antipodal `err_convergence`). Radius
+  queries use `geodesic_radius_bounds` prefiltering followed by exact
+  `geodesic_distance_to_bounds` verification and return `GeoRadiusHit[T]` in
+  ascending geodesic distance order (ties broken by ascending insertion ID).
 - `len()`, `crs()`, `clear()`, `destroy()`.

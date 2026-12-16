@@ -47,6 +47,15 @@ pub:
 	item   T
 }
 
+// GeoRadiusHit is a verified geodesic radius match returned by SpatialIndex.query_radius_into
+// in ascending geodesic distance order (ties broken deterministically by ascending insertion ID).
+pub struct GeoRadiusHit[T] {
+pub:
+	distance_m f64
+	bounds     GeoBounds
+	item       T
+}
+
 // hilbert2 maps 2D integer grid coordinates (x, y) in [0, 2^order) to a Hilbert curve index (order in 1..16).
 pub fn hilbert2(x u32, y u32, order u8) !u64 {
 	if order < 1 || order > 16 {
@@ -139,17 +148,18 @@ mut:
 // Call destroy() idempotently under -gc none.
 pub struct SpatialIndex[T] {
 mut:
-	cfg         SpatialIndexConfig
-	root        int = -1
-	tree_height int
-	item_len    int
-	phys_cap    int
-	node_len    int
-	node_cap    int
-	items       memory.Buffer[SpatialIndexHit[T]]
-	nodes       memory.Buffer[GeoRTreeNode]
-	slots       memory.Buffer[GeoRTreeSlot]
-	initialized bool
+	cfg           SpatialIndexConfig
+	root          int = -1
+	tree_height   int
+	item_len      int
+	wrapped_count int
+	phys_cap      int
+	node_len      int
+	node_cap      int
+	items         memory.Buffer[SpatialIndexHit[T]]
+	nodes         memory.Buffer[GeoRTreeNode]
+	slots         memory.Buffer[GeoRTreeSlot]
+	initialized   bool
 }
 
 @[inline]
@@ -348,6 +358,7 @@ pub fn bulk_load_spatial_index[T](cfg SpatialIndexConfig, items []SpatialIndexIt
 			curve_key:  k1
 		}
 		if has_second {
+			idx.wrapped_count++
 			db2 := deg_box_from_bounds(b2)
 			qx2, qy2 := quantize_deg_centroid(db2)
 			k2 := if cfg.order == .hilbert {
@@ -794,6 +805,7 @@ pub fn (mut s SpatialIndex[T]) insert(bounds GeoBounds, item T) ! {
 	s.insert_deg_box(deg_box_from_bounds(b1), logical_id)!
 	if has_second {
 		s.insert_deg_box(deg_box_from_bounds(b2), logical_id)!
+		s.wrapped_count++
 	}
 	s.item_len++
 }
@@ -922,6 +934,305 @@ pub fn (s &SpatialIndex[T]) query_into(query GeoBounds, mut dst []SpatialIndexHi
 	return written
 }
 
+struct GeoRadiusMatch {
+	dist_m     f64
+	logical_id int
+}
+
+struct GeoRadiusMatchBuf {
+mut:
+	data []GeoRadiusMatch
+	len  int
+}
+
+fn new_geo_radius_match_buf(init_cap int) GeoRadiusMatchBuf {
+	cap := if init_cap < 16 { 16 } else { init_cap }
+	return GeoRadiusMatchBuf{
+		data: []GeoRadiusMatch{len: cap}
+		len:  0
+	}
+}
+
+fn (mut b GeoRadiusMatchBuf) push(m GeoRadiusMatch) {
+	if b.len >= b.data.len {
+		new_cap := b.data.len * 2
+		mut nd := []GeoRadiusMatch{len: new_cap}
+		for i := 0; i < b.len; i++ {
+			nd[i] = b.data[i]
+		}
+		unsafe {
+			b.data.free()
+			b.data = nd
+		}
+	}
+	b.data[b.len] = m
+	b.len++
+}
+
+fn (mut b GeoRadiusMatchBuf) destroy() {
+	if b.data.cap > 0 {
+		unsafe { b.data.free() }
+	}
+	b.len = 0
+}
+
+@[inline]
+fn geo_radius_match_less(a GeoRadiusMatch, b GeoRadiusMatch) bool {
+	return a.dist_m < b.dist_m || (a.dist_m == b.dist_m && a.logical_id < b.logical_id)
+}
+
+fn sort_geo_radius_matches(mut arr []GeoRadiusMatch, n int) {
+	if n <= 1 {
+		return
+	}
+	half_n := n / 2
+	for i := half_n - 1; i >= 0; i-- {
+		mut root := i
+		for root < half_n {
+			left := root * 2 + 1
+			right := left + 1
+			mut largest := left
+			if right < n && geo_radius_match_less(arr[left], arr[right]) {
+				largest = right
+			}
+			if !geo_radius_match_less(arr[root], arr[largest]) {
+				break
+			}
+			arr[root], arr[largest] = arr[largest], arr[root]
+			root = largest
+		}
+	}
+	for end := n - 1; end > 0; end-- {
+		arr[0], arr[end] = arr[end], arr[0]
+		mut root := 0
+		half_e := end / 2
+		for root < half_e {
+			left := root * 2 + 1
+			right := left + 1
+			mut largest := left
+			if right < end && geo_radius_match_less(arr[left], arr[right]) {
+				largest = right
+			}
+			if !geo_radius_match_less(arr[root], arr[largest]) {
+				break
+			}
+			arr[root], arr[largest] = arr[largest], arr[root]
+			root = largest
+		}
+	}
+}
+
+fn (s &SpatialIndex[T]) radius_collect_box_dedup(q GeoDegBox, lon0 f64, lat0 f64, radius_m f64, model GeodesicModel, mut seen memory.Buffer[u64], mut stack memory.Buffer[int], mut matches GeoRadiusMatchBuf, count_only bool, start_count int) !int {
+	if s.root == -1 {
+		return start_count
+	}
+	mut count := start_count
+	mut sp := 0
+	stack.set(sp, s.root)!
+	sp++
+	for sp > 0 {
+		sp--
+		ni := stack.at(sp)!
+		node := s.nodes.at(ni)!
+		if !deg_boxes_overlap(node.box, q) {
+			continue
+		}
+		if node.is_leaf {
+			for i := 0; i < node.count; i++ {
+				sl := s.slots.at(node.slot_start + i)!
+				if deg_boxes_overlap(sl.box, q) {
+					lid := sl.child
+					word_idx := lid >> 6
+					bit := u64(1) << u64(lid & 63)
+					w := seen.at(word_idx)!
+					if (w & bit) == 0 {
+						seen.set(word_idx, w | bit)!
+						hit := s.items.at(lid)!
+						d := geodesic_distance_to_bounds_raw(lon0, lat0, hit.bounds, model)!
+						if d <= radius_m {
+							if !count_only {
+								matches.push(GeoRadiusMatch{
+									dist_m:     d
+									logical_id: lid
+								})
+							}
+							count++
+						}
+					}
+				}
+			}
+		} else {
+			for i := 0; i < node.count; i++ {
+				sl := s.slots.at(node.slot_start + i)!
+				if deg_boxes_overlap(sl.box, q) {
+					stack.set(sp, sl.child)!
+					sp++
+				}
+			}
+		}
+	}
+	return count
+}
+
+fn (s &SpatialIndex[T]) radius_collect_box_fast(q GeoDegBox, lon0 f64, lat0 f64, radius_m f64, model GeodesicModel, mut stack memory.Buffer[int], mut matches GeoRadiusMatchBuf, count_only bool) !int {
+	if s.root == -1 {
+		return 0
+	}
+	mut count := 0
+	mut sp := 0
+	stack.set(sp, s.root)!
+	sp++
+	for sp > 0 {
+		sp--
+		ni := stack.at(sp)!
+		node := s.nodes.at(ni)!
+		if !deg_boxes_overlap(node.box, q) {
+			continue
+		}
+		if node.is_leaf {
+			for i := 0; i < node.count; i++ {
+				sl := s.slots.at(node.slot_start + i)!
+				if deg_boxes_overlap(sl.box, q) {
+					lid := sl.child
+					hit := s.items.at(lid)!
+					d := geodesic_distance_to_bounds_raw(lon0, lat0, hit.bounds, model)!
+					if d <= radius_m {
+						if !count_only {
+							matches.push(GeoRadiusMatch{
+								dist_m:     d
+								logical_id: lid
+							})
+						}
+						count++
+					}
+				}
+			}
+		} else {
+			for i := 0; i < node.count; i++ {
+				sl := s.slots.at(node.slot_start + i)!
+				if deg_boxes_overlap(sl.box, q) {
+					stack.set(sp, sl.child)!
+					sp++
+				}
+			}
+		}
+	}
+	return count
+}
+
+// count_radius returns the exact count of unique logical items within geodesic surface distance <= radius_m
+// of center under model, using a provably conservative antimeridian- and pole-aware GeoBounds prefilter
+// followed by exact geodesic verification (zero false negatives anywhere on Earth).
+// Fails closed on invalid inputs, CRS mismatch, unset model, or Vincenty antipodal non-convergence.
+pub fn (s &SpatialIndex[T]) count_radius(center GeoPoint, radius_m f64, model GeodesicModel) !int {
+	if !s.initialized {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized spatial index')
+	}
+	if !center.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized center geo point')
+	}
+	if !s.cfg.crs.equals(center.crs()) {
+		return errors.new_literal(err_crs_mismatch, .invalid_input, 'center crs does not match index crs')
+	}
+	prefilter := geodesic_radius_bounds(center, radius_m, model)!
+	if s.item_len == 0 || s.root == -1 {
+		return 0
+	}
+	lon0 := if center.crs_val.axis == .lon_lat { center.v0 } else { center.v1 }
+	lat0 := if center.crs_val.axis == .lon_lat { center.v1 } else { center.v0 }
+	q1, q2, has_second := prefilter.split_antimeridian()!
+	stack_cap := (s.tree_height + 2) * s.cfg.max_entries + 4
+	mut stack := memory.buffer[int](stack_cap)!
+	defer {
+		stack.destroy()
+	}
+	mut dummy := GeoRadiusMatchBuf{}
+	if s.wrapped_count == 0 && !has_second {
+		return s.radius_collect_box_fast(deg_box_from_bounds(q1), lon0, lat0, radius_m, model, mut
+			stack, mut dummy, true)
+	}
+	words := (s.item_len + 63) / 64
+	mut seen := memory.buffer[u64](words)!
+	defer {
+		seen.destroy()
+	}
+	mut count := s.radius_collect_box_dedup(deg_box_from_bounds(q1), lon0, lat0, radius_m, model, mut
+		seen, mut stack, mut dummy, true, 0)!
+	if has_second {
+		count = s.radius_collect_box_dedup(deg_box_from_bounds(q2), lon0, lat0, radius_m, model, mut
+			seen, mut stack, mut dummy, true, count)!
+	}
+	return count
+}
+
+// query_radius_into writes all unique logical items within geodesic surface distance <= radius_m of center
+// under model into dst[0..n], ordered by ascending geodesic distance (ties broken by ascending insertion ID).
+// Uses a provably conservative antimeridian- and pole-aware GeoBounds prefilter with exact geodesic verification
+// (zero false negatives on equator, poles, antimeridian, and antipodes).
+// Strictly error-atomic: leaves dst completely untouched on CRS mismatch, unset model, invalid radius,
+// Vincenty antipodal non-convergence (err_convergence), or dst.len < n (err_buffer_too_small).
+pub fn (s &SpatialIndex[T]) query_radius_into(center GeoPoint, radius_m f64, model GeodesicModel, mut dst []GeoRadiusHit[T]) !int {
+	if !s.initialized {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized spatial index')
+	}
+	if !center.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized center geo point')
+	}
+	if !s.cfg.crs.equals(center.crs()) {
+		return errors.new_literal(err_crs_mismatch, .invalid_input, 'center crs does not match index crs')
+	}
+	prefilter := geodesic_radius_bounds(center, radius_m, model)!
+	if s.item_len == 0 || s.root == -1 {
+		return 0
+	}
+	lon0 := if center.crs_val.axis == .lon_lat { center.v0 } else { center.v1 }
+	lat0 := if center.crs_val.axis == .lon_lat { center.v1 } else { center.v0 }
+	q1, q2, has_second := prefilter.split_antimeridian()!
+	stack_cap := (s.tree_height + 2) * s.cfg.max_entries + 4
+	mut stack := memory.buffer[int](stack_cap)!
+	defer {
+		stack.destroy()
+	}
+	mut matches := new_geo_radius_match_buf(32)
+	defer {
+		matches.destroy()
+	}
+	mut found := 0
+	if s.wrapped_count == 0 && !has_second {
+		found = s.radius_collect_box_fast(deg_box_from_bounds(q1), lon0, lat0, radius_m, model, mut
+			stack, mut matches, false)!
+	} else {
+		words := (s.item_len + 63) / 64
+		mut seen := memory.buffer[u64](words)!
+		defer {
+			seen.destroy()
+		}
+		found = s.radius_collect_box_dedup(deg_box_from_bounds(q1), lon0, lat0, radius_m, model, mut
+			seen, mut stack, mut matches, false, 0)!
+		if has_second {
+			found = s.radius_collect_box_dedup(deg_box_from_bounds(q2), lon0, lat0, radius_m,
+				model, mut seen, mut stack, mut matches, false, found)!
+		}
+	}
+	if dst.len < found {
+		return errors.new_literal(err_buffer_too_small, .limit_exceeded, 'destination buffer too small for radius query hits')
+	}
+	if found == 0 {
+		return 0
+	}
+	sort_geo_radius_matches(mut matches.data, found)
+	for i := 0; i < found; i++ {
+		m := matches.data[i]
+		hit := s.items.at(m.logical_id)!
+		dst[i] = GeoRadiusHit[T]{
+			distance_m: m.dist_m
+			bounds:     hit.bounds
+			item:       hit.item
+		}
+	}
+	return found
+}
+
 // verify_invariants checks structural integrity of s: parent MBRs contain all child slot MBRs,
 // uniform leaf depth, no cycles, and every logical item 0..len-1 appears once (twice if antimeridian-split).
 pub fn (s &SpatialIndex[T]) verify_invariants() ! {
@@ -1013,6 +1324,7 @@ pub fn (mut s SpatialIndex[T]) clear() {
 	s.root = -1
 	s.tree_height = 0
 	s.item_len = 0
+	s.wrapped_count = 0
 	s.node_len = 0
 }
 
@@ -1027,6 +1339,7 @@ pub fn (mut s SpatialIndex[T]) destroy() {
 	s.root = -1
 	s.tree_height = 0
 	s.item_len = 0
+	s.wrapped_count = 0
 	s.phys_cap = 0
 	s.node_len = 0
 	s.node_cap = 0

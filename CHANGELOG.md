@@ -5,6 +5,54 @@ Release timestamps live in Git tags and GitHub Releases.
 
 ## [Unreleased]
 
+## 0.3.0
+
+- **`geometry` (`RTree[T]` STR bulk loading — `rtree.v`):** preserved existing
+  Morton `bulk_load_rtree[T]` unchanged and added opt-in `BulkLoadPolicy`
+  (`.unset`, `.morton`, `.str`) and
+  `bulk_load_rtree_with_policy[T](cfg, items, policy)`:
+  - Recursive Sort-Tile-Recursive (STR) X-slice / Y-tile bottom-up packing at
+    every tree level with overflow-safe centroids (`0.5 * min + 0.5 * max`) and
+    in-place `O(N log N)` introsort.
+  - Preserves original item insertion IDs so `nearest_into` equal-distance ties
+    and `query_into` hit sets match Morton `bulk_load_rtree` and linear scan
+    identically while reducing sibling MBR overlap by up to 93.6% and improving
+    range/k-NN throughput across uniform, clustered, and skewed datasets.
+- **`geometry` (exact sweep-line segment intersection — `sweep.v`, `polygon.v`):**
+  - Added 0-heap `SegmentPairIntersection`, `has_segment_intersections`,
+    `count_segment_intersections`, and error-atomic
+    `find_segment_intersections_into` in canonical `(index_a < index_b)` order.
+  - Exact `O(N log N)` Shamos–Hoey detection and exact `O((N + K) log N)`
+    Bentley–Ottmann reporting backed by Shewchuk adaptive expansion predicates
+    and compressed rational crossing-event comparison, handling vertical
+    segments, horizontal segments, collinear overlaps, duplicate segments,
+    T-junctions, multi-way star junctions, and near-tangent coordinates without
+    floating-point event-order corruption.
+  - Accelerated `new_polygon2` simplicity and duplicate-vertex validation to
+    `O(N log N)` for `n >= 32` using sorted vertex indices and exact
+    Shamos–Hoey ring sweep (preserving identical accept/reject semantics on all
+    rings with representable exact predicates; disjoint edges with extreme
+    >900-bit exponent spans are pruned without invoking `orient2d`).
+- **`geometry.geo` (geodesic bounding-box prefilter & radius search — `geo/crs.v`, `geo/bounds.v`, `geo/spatial_index.v`):**
+  - Added 0-heap `geodesic_radius_bounds(center, radius_m, model)` using the
+    provable WGS 84 global meridional curvature lower bound `M(0) = b^2 / a`
+    (`~6,335,439.33 m < b`) and spherical cap dominance so zero false negatives
+    occur at the equator, poles (`±90°`), or antimeridian (`±180°`).
+  - Added exact `geodesic_distance_to_bounds(point, bounds, model)` (0.0 when
+    contained, single `geodesic_distance` fast path for point boxes, and exact
+    4-edge/meridian-interior minimization for general `GeoBounds`), plus exact
+    coincident-pole `0.0 m` handling in `geodesic_distance`.
+  - Added `GeoRadiusHit[T]`, `SpatialIndex.count_radius`, and error-atomic
+    `SpatialIndex.query_radius_into` (ordered by ascending geodesic distance
+    with deterministic insertion-ID tie-breaking; leaves `dst` untouched on
+    `err_buffer_too_small` or Vincenty antipodal `err_convergence`).
+- **Verification & Contracts:** added unit, fail-closed, and differential oracle
+  law tests (`geometry_test.v`, `geometry_laws_test.v`, `geo/geo_test.v`,
+  `geo/geo_laws_test.v`) verified with 0 leaks under `-gc none` ASan/LSan/UBSan
+  and 0 `vlint` diagnostics; expanded `.drift/contracts/geometry-core.toml`
+  (+4 cases) and `.drift/contracts/geometry-geo.toml` (+3 cases) to `3 contracts
+  / 47 cases` (`176` contract mutants killed, `0` survived).
+
 ## 0.2.0
 
 - **`geometry` (rotating calipers — `calipers.v`):** added O(H), deterministic,

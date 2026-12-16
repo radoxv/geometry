@@ -613,3 +613,326 @@ fn test_geo_laws_geojson_roundtrip() {
 	}
 	assert_fc_roundtrip_equal(&fc1, &fc2)
 }
+
+struct GeoLawBruteHit {
+	dist f64
+	id   int
+}
+
+fn sort_geo_law_hits(mut arr []GeoLawBruteHit) {
+	for i := 1; i < arr.len; i++ {
+		key := arr[i]
+		mut j := i - 1
+		for j >= 0 && (arr[j].dist > key.dist || (arr[j].dist == key.dist && arr[j].id > key.id)) {
+			arr[j + 1] = arr[j]
+			j--
+		}
+		arr[j + 1] = key
+	}
+}
+
+fn check_geo_radius_oracle(idx &SpatialIndex[int], items []SpatialIndexItem[int], center GeoPoint, radius_m f64, model GeodesicModel) {
+	mut expected := []GeoLawBruteHit{cap: 64}
+	defer {
+		unsafe { expected.free() }
+	}
+	for i := 0; i < items.len; i++ {
+		dq := geodesic_distance_to_bounds(center, items[i].bounds, model) or {
+			code := errors.code_of(err)
+			errors.destroy_error(err)
+			if model == .wgs84_ellipsoid && code == err_convergence && radius_m <= 8000000.0 {
+				continue
+			}
+			assert false
+			return
+		}
+		d := dq.value()
+		if d <= radius_m {
+			if expected.len == expected.cap {
+				mut nd := []GeoLawBruteHit{cap: expected.cap * 2}
+				for k := 0; k < expected.len; k++ {
+					nd << expected[k]
+				}
+				unsafe {
+					expected.free()
+					expected = nd
+				}
+			}
+			expected << GeoLawBruteHit{
+				dist: d
+				id:   items[i].item
+			}
+		}
+	}
+	sort_geo_law_hits(mut expected)
+	cnt := idx.count_radius(center, radius_m, model) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert cnt == expected.len
+	mut dst := []GeoRadiusHit[int]{len: expected.len + 1}
+	defer {
+		unsafe { dst.free() }
+	}
+	got := idx.query_radius_into(center, radius_m, model, mut dst) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert got == expected.len
+	for i := 0; i < got; i++ {
+		assert dst[i].item == expected[i].id
+		assert dst[i].distance_m == expected[i].dist
+	}
+}
+
+fn test_geo_laws_radius_query_differential_oracle() {
+	c84 := crs_wgs84_lon_lat()
+	mut rng := SplitMix64{
+		state: 0x4141414112345678
+	}
+	mut items := []SpatialIndexItem[int]{cap: 320}
+	defer {
+		unsafe { items.free() }
+	}
+	// Adversarial points: equator M(0)=b^2/a boundary, poles, near-poles, antimeridian +-179.999 & +-180
+	edge_coords := [
+		0.0,
+		0.0,
+		0.0,
+		0.904368722,
+		0.0,
+		-0.904368722,
+		0.0,
+		90.0,
+		137.5,
+		90.0,
+		-45.0,
+		-90.0,
+		0.0,
+		89.999,
+		180.0,
+		89.999,
+		-90.0,
+		-89.999,
+		179.999,
+		0.0,
+		-179.999,
+		0.0,
+		180.0,
+		15.0,
+		-180.0,
+		15.0,
+		179.8,
+		60.0,
+		-179.8,
+		60.0,
+	]
+	defer {
+		unsafe { edge_coords.free() }
+	}
+	mut next_id := 0
+	for ei := 0; ei < edge_coords.len; ei += 2 {
+		b := new_geo_bounds(c84, edge_coords[ei + 1], edge_coords[ei + 1], edge_coords[ei],
+			edge_coords[ei]) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		items << SpatialIndexItem[int]{
+			bounds: b
+			item:   next_id
+		}
+		next_id++
+	}
+	// 250 random global points + 30 non-point boxes (including antimeridian-wrapping boxes)
+	for _ in 0 .. 250 {
+		lon := rng.range_f64(-180.0, 180.0)
+		lat := math.asin(rng.range_f64(-1.0, 1.0)) * rad_to_deg
+		b := new_geo_bounds(c84, lat, lat, lon, lon) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		items << SpatialIndexItem[int]{
+			bounds: b
+			item:   next_id
+		}
+		next_id++
+	}
+	for bi := 0; bi < 30; bi++ {
+		s := rng.range_f64(-75.0, 65.0)
+		n := s + rng.range_f64(0.5, 6.0)
+		w := if (bi % 3) == 0 { rng.range_f64(172.0, 179.5) } else { rng.range_f64(-170.0, 160.0) }
+		e := if (bi % 3) == 0 { rng.range_f64(-179.5, -172.0) } else { w + rng.range_f64(0.5, 6.0) }
+		b := new_geo_bounds(c84, s, n, w, e) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		items << SpatialIndexItem[int]{
+			bounds: b
+			item:   next_id
+		}
+		next_id++
+	}
+
+	cfg := SpatialIndexConfig{
+		crs:         c84
+		max_entries: 8
+		max_items:   items.len
+		order:       .hilbert
+	}
+	mut idx := bulk_load_spatial_index[int](cfg, items) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		idx.destroy()
+	}
+
+	center_coords := [
+		0.0,
+		0.0,
+		0.0,
+		90.0,
+		20.0,
+		-90.0,
+		0.0,
+		89.999,
+		179.9,
+		0.0,
+		-179.9,
+		60.0,
+		180.0,
+		15.0,
+		12.4964,
+		41.9028,
+	]
+	defer {
+		unsafe { center_coords.free() }
+	}
+	radii := [0.0, 100.0, 50000.0, 100000.0, 2000000.0, 25000000.0]
+	defer {
+		unsafe { radii.free() }
+	}
+	for ci := 0; ci < center_coords.len; ci += 2 {
+		c := new_geo_point(c84, center_coords[ci], center_coords[ci + 1]) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		for r in radii {
+			check_geo_radius_oracle(&idx, items, c, r, .mean_sphere_haversine)
+			if r <= 2000000.0 {
+				check_geo_radius_oracle(&idx, items, c, r, .wgs84_ellipsoid)
+			}
+		}
+	}
+}
+
+// Independent dense edge-sampling oracle for geodesic_distance_to_bounds (never calls
+// geodesic_distance_to_bounds as its own reference).
+fn independent_box_distance_upper_bound(c GeoPoint, b GeoBounds, model GeodesicModel, samples int) !f64 {
+	if b.contains(c)! {
+		return 0.0
+	}
+	crs := b.crs()
+	mut best := math.inf(1)
+	// Sample west and east meridians densely
+	for k := 0; k <= samples; k++ {
+		lat := b.south() + (b.north() - b.south()) * f64(k) / f64(samples)
+		dw := geodesic_distance(c, new_geo_point(crs, b.west(), lat)!, model) or {
+			errors.destroy_error(err)
+			continue
+		}
+		if dw.value() < best {
+			best = dw.value()
+		}
+		de := geodesic_distance(c, new_geo_point(crs, b.east(), lat)!, model) or {
+			errors.destroy_error(err)
+			continue
+		}
+		if de.value() < best {
+			best = de.value()
+		}
+	}
+	// Sample south and north parallels densely (handling antimeridian wrap)
+	lon_span := if b.crosses_antimeridian() {
+		(180.0 - b.west()) + (b.east() + 180.0)
+	} else {
+		b.east() - b.west()
+	}
+	for k := 0; k <= samples; k++ {
+		mut lon := b.west() + lon_span * f64(k) / f64(samples)
+		if lon > 180.0 {
+			lon -= 360.0
+		}
+		ds := geodesic_distance(c, new_geo_point(crs, lon, b.south())!, model) or {
+			errors.destroy_error(err)
+			continue
+		}
+		if ds.value() < best {
+			best = ds.value()
+		}
+		dn := geodesic_distance(c, new_geo_point(crs, lon, b.north())!, model) or {
+			errors.destroy_error(err)
+			continue
+		}
+		if dn.value() < best {
+			best = dn.value()
+		}
+	}
+	return best
+}
+
+fn test_geo_laws_box_distance_independent_oracle() {
+	c84 := crs_wgs84_lon_lat()
+	mut rng := SplitMix64{
+		state: 0x55aa55aa13572468
+	}
+	models := [GeodesicModel.mean_sphere_haversine, GeodesicModel.wgs84_ellipsoid]!
+	for trial := 0; trial < 20; trial++ {
+		clon := rng.range_f64(-180.0, 180.0)
+		clat := rng.range_f64(-80.0, 80.0)
+		s := rng.range_f64(-85.0, 60.0)
+		n := s + rng.range_f64(2.0, 25.0)
+		w := if (trial % 4) == 0 {
+			rng.range_f64(165.0, 179.0)
+		} else {
+			rng.range_f64(-170.0, 130.0)
+		}
+		e := if (trial % 4) == 0 {
+			rng.range_f64(-179.0, -165.0)
+		} else {
+			w + rng.range_f64(2.0, 40.0)
+		}
+		c := new_geo_point(c84, clon, clat) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		b := new_geo_bounds(c84, s, n, w, e) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		for mod in models {
+			got := geodesic_distance_to_bounds(c, b, mod) or {
+				errors.destroy_error(err)
+				continue
+			}
+			sampled := independent_box_distance_upper_bound(c, b, mod, 200) or {
+				errors.destroy_error(err)
+				assert false
+				return
+			}
+			// Computed minimum must never exceed any valid boundary witness (within 1e-5 m tolerance)
+			assert got.value() <= sampled + 1e-5
+			// And must stay close to the dense boundary sampling (no bogus under-reporting)
+			assert sampled - got.value() < 50000.0
+		}
+	}
+}

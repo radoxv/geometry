@@ -94,8 +94,8 @@ RFC 7946 GeoJSON parsing (verified leak-free under `-gc none` with `make lsan`).
 
 | Module | Import | Summary |
 | :--- | :--- | :--- |
-| [Geometry](docs/modules/geometry.md) | `import geometry` | `Point2`/`Point3`, `Bounds2`/`Bounds3`, Shewchuk `orient2d`/`incircle`, `Polygon2`, `convex_hull`, rotating calipers (`diameter`, `width`, `OrientedBox2`), `Grid[T]`, `RTree[T]` |
-| [Geo](docs/modules/geo.md) | `import geometry.geo` | `Crs` (CRS84, EPSG:4326/3857/4978, UTM, ENU), geodesics, antimeridian `GeoBounds`, GeoJSON subset, `SpatialIndex[T]` |
+| [Geometry](docs/modules/geometry.md) | `import geometry` | `Point2`/`Point3`, `Bounds2`/`Bounds3`, Shewchuk `orient2d`/`incircle`, Bentley–Ottmann/Shamos–Hoey sweep-line intersection, `Polygon2`, `convex_hull`, rotating calipers (`diameter`, `width`, `OrientedBox2`), `Grid[T]`, `RTree[T]` (Morton & STR bulk load) |
+| [Geo](docs/modules/geo.md) | `import geometry.geo` | `Crs` (CRS84, EPSG:4326/3857/4978, UTM, ENU), geodesics, antimeridian `GeoBounds` & geodesic radius search, GeoJSON subset, `SpatialIndex[T]` |
 | [Spatial](docs/modules/spatial.md) | `import geometry.spatial` *(alias `as gspatial` alongside `collections.spatial`)* | `FrameId`, unit `Quaternion` (SLERP), SO(3) `Rotation`, `Pose`, frame-checked SE(3) `Transform` |
 
 ## Scope & Limits
@@ -114,7 +114,7 @@ RFC 7946 GeoJSON parsing (verified leak-free under `-gc none` with `make lsan`).
 
 Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
 [`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
-and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (3 contracts / 40
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (3 contracts / 47
 cases). Install dependencies in `~/.vmodules` or as sibling checkouts.
 
 ```sh

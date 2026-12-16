@@ -3,7 +3,7 @@
 Explicit-unit 2D/3D computational geometry, Shewchuk exact predicates, spatial
 hashing and R-tree indexes, WGS 84 CRS/GeoJSON GIS, and SO(3)/SE(3) rigid pose
 transforms for V (compiler pin in `.v-version` and `tools/v-commit`).
-`geometry.v` (with `predicates.v`, `bounds.v`, `polygon.v`, `calipers.v`, `grid.v`, `rtree.v`)
+`geometry.v` (with `predicates.v`, `bounds.v`, `polygon.v`, `calipers.v`, `sweep.v`, `grid.v`, `rtree.v`)
 is the root module; `geo` (`geometry.geo`) and `spatial` (`geometry.spatial`)
 are submodules.
 
@@ -34,8 +34,9 @@ are submodules.
   (`180000..180999`), `geometry.geo` (`181000..181999`), `geometry.spatial`
   (`182000..182999`). Return static-literal errors via `base.errors.new_literal`.
 - Under `-gc none`, keep value types (`Point2`/`Point3`, `Bounds2`/`Bounds3`,
-  `PolygonDiameter`, `PolygonWidth`, `OrientedBox2`, `Crs`, `GeoPoint`,
-  `GeoBounds`, `FrameId`, `Quaternion`, `Rotation`, `Pose`, `Transform`)
+  `SegmentPairIntersection`, `PolygonDiameter`, `PolygonWidth`, `OrientedBox2`,
+  `Crs`, `GeoPoint`, `GeoBounds`, `FrameId`, `Quaternion`, `Rotation`, `Pose`,
+  `Transform`)
   strictly 0-heap; make every owning container's `destroy()` idempotent
   (`Polygon2`, `Grid[T]`, `RTree[T]`, `GeoGeometry`, `Feature`,
   `FeatureCollection`, `SpatialIndex[T]`). Release owned errors via

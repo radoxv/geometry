@@ -10,7 +10,7 @@ fn expect_err_code(err IError, expected int) {
 }
 
 fn test_geometry_version_parity() {
-	assert version == '0.2.0'
+	assert version == '0.3.0'
 }
 
 fn test_point2_and_point3_ops() ! {
@@ -1313,4 +1313,388 @@ fn test_rotating_calipers_review_regressions() ! {
 	npi_box := p_npi.min_area_bounding_box()!
 	assert npi_box.angle_rad() >= 0.0 && npi_box.angle_rad() < math.pi
 	assert npi_box.axis_u_y() >= 0.0
+}
+
+fn check_has_intersections_int(segs []Segment2) !int {
+	res := has_segment_intersections(segs)!
+	return if res { 1 } else { 0 }
+}
+
+fn test_rtree_str_bulk_load_and_fail_closed() ! {
+	m := units.unit_meter()
+	km := units.unit_kilometer()
+
+	cfg := RTreeConfig{
+		unit:        m
+		max_entries: 4
+		max_items:   32
+	}
+
+	// 1. Fail-closed on .unset BulkLoadPolicy, unit mismatch, invalid bounds, and max_items overflow.
+	empty_items := []RTreeItem[int]{}
+	if mut rt_bad := bulk_load_rtree_with_policy[int](cfg, empty_items, .unset) {
+		rt_bad.destroy()
+		assert false
+	} else {
+		expect_err_code(err, err_invalid_config)
+	}
+
+	mut rt_empty := bulk_load_rtree_with_policy[int](cfg, empty_items, .str)!
+	defer {
+		rt_empty.destroy()
+	}
+	assert rt_empty.is_valid() && rt_empty.len() == 0 && rt_empty.height() == 0
+	rt_empty.verify_invariants()!
+
+	bad_unit_items := [
+		RTreeItem[int]{
+			bounds: new_bounds2(0.0, 0.0, 1.0, 1.0, km)!
+			item:   1
+		},
+	]
+	defer {
+		unsafe { bad_unit_items.free() }
+	}
+	if mut rt_u := bulk_load_rtree_with_policy[int](cfg, bad_unit_items, .str) {
+		rt_u.destroy()
+		assert false
+	} else {
+		expect_err_code(err, err_unit_mismatch)
+	}
+
+	bad_zero_items := [
+		RTreeItem[int]{
+			bounds: Bounds2{}
+			item:   1
+		},
+	]
+	defer {
+		unsafe { bad_zero_items.free() }
+	}
+	if mut rt_z := bulk_load_rtree_with_policy[int](cfg, bad_zero_items, .str) {
+		rt_z.destroy()
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+
+	// 2. Single-item and multi-level STR packing preserving original insertion IDs for k-NN ties.
+	// Place 24 items in reverse spatial order with equidistant rings around origin (0,0) so
+	// insertion-ID tie-breaking is strictly exercised despite physical leaf reordering!
+	mut items := []RTreeItem[int]{len: 24}
+	defer {
+		unsafe { items.free() }
+	}
+	for i := 0; i < 24; i++ {
+		ring := i % 4
+		dist := f64(ring + 1) * 5.0
+		sx := if (i & 4) == 0 { dist } else { -dist }
+		sy := if (i & 8) == 0 { dist } else { -dist }
+		items[i] = RTreeItem[int]{
+			bounds: new_bounds2(sx - 0.5, sy - 0.5, sx + 0.5, sy + 0.5, m)!
+			item:   100 + i
+		}
+	}
+	mut rt_morton := bulk_load_rtree_with_policy[int](cfg, items, .morton)!
+	defer {
+		rt_morton.destroy()
+	}
+	mut rt_str := bulk_load_rtree_with_policy[int](cfg, items, .str)!
+	defer {
+		rt_str.destroy()
+	}
+	rt_morton.verify_invariants()!
+	rt_str.verify_invariants()!
+	assert rt_str.len() == 24 && rt_str.height() >= 2
+
+	q := new_bounds2(-12.0, -12.0, 12.0, 12.0, m)!
+	assert rt_morton.count_query(q)! == rt_str.count_query(q)!
+	mut knn_m := []NearestHit[int]{len: 12}
+	mut knn_s := []NearestHit[int]{len: 12}
+	defer {
+		unsafe {
+			knn_m.free()
+			knn_s.free()
+		}
+	}
+	origin := new_point2(0.0, 0.0, m)!
+	km_n := rt_morton.nearest_into(origin, 12, mut knn_m)!
+	ks_n := rt_str.nearest_into(origin, 12, mut knn_s)!
+	assert km_n == 12 && ks_n == 12
+	for i := 0; i < 12; i++ {
+		assert knn_m[i].item == knn_s[i].item && knn_m[i].distance == knn_s[i].distance
+	}
+
+	// 3. Overflow-safe centroid at 1e308 (0.5*min + 0.5*max stays finite) and idempotent destroy().
+	big_items := [
+		RTreeItem[int]{
+			bounds: new_bounds2(1e308, 1e308, 1.5e308, 1.5e308, m)!
+			item:   1
+		},
+		RTreeItem[int]{
+			bounds: new_bounds2(-1.5e308, -1.5e308, -1e308, -1e308, m)!
+			item:   2
+		},
+	]
+	defer {
+		unsafe { big_items.free() }
+	}
+	mut rt_big := bulk_load_rtree_with_policy[int](cfg, big_items, .str)!
+	rt_big.verify_invariants()!
+	rt_big.destroy()
+	rt_big.destroy()
+	assert !rt_big.is_valid()
+}
+
+fn test_sweep_segment_intersections_and_fail_closed() ! {
+	m := units.unit_meter()
+	km := units.unit_kilometer()
+
+	assert !(SegmentPairIntersection{}).is_valid()
+
+	// 1. Empty & single-segment slices return false / 0.
+	empty_segs := []Segment2{}
+	assert check_has_intersections_int(empty_segs)! == 0
+	assert count_segment_intersections(empty_segs)! == 0
+	one_seg := [new_segment2(new_point2(0.0, 0.0, m)!, new_point2(1.0, 1.0, m)!)!]
+	defer {
+		unsafe { one_seg.free() }
+	}
+	assert check_has_intersections_int(one_seg)! == 0
+	assert count_segment_intersections(one_seg)! == 0
+
+	// 2. Fail-closed on zero segment and unit mismatch.
+	bad_zero := [one_seg[0], Segment2{}]
+	defer {
+		unsafe { bad_zero.free() }
+	}
+	if _ := has_segment_intersections(bad_zero) {
+		assert false
+	} else {
+		expect_err_code(err, err_uninitialized)
+	}
+	bad_unit := [
+		one_seg[0],
+		new_segment2(new_point2(0.0, 1.0, km)!, new_point2(1.0, 0.0, km)!)!,
+	]
+	defer {
+		unsafe { bad_unit.free() }
+	}
+	if _ := count_segment_intersections(bad_unit) {
+		assert false
+	} else {
+		expect_err_code(err, err_unit_mismatch)
+	}
+
+	// 3. Mixed degenerate set > 32 segments (forces sweep path): vertical, horizontal, collinear
+	//    overlap, duplicate segment, T-junction, star vertex, and disjoint parallels.
+	mut segs := []Segment2{cap: 48}
+	defer {
+		unsafe { segs.free() }
+	}
+	// Pair (0,1): collinear overlap on y=0; Pair (0,2) & (1,2): exact duplicate of seg 0
+	segs << new_segment2(new_point2(0.0, 0.0, m)!, new_point2(10.0, 0.0, m)!)!
+	segs << new_segment2(new_point2(4.0, 0.0, m)!, new_point2(14.0, 0.0, m)!)!
+	segs << new_segment2(new_point2(0.0, 0.0, m)!, new_point2(10.0, 0.0, m)!)!
+	// Seg 3: vertical crossing segs 0, 1, 2 at (5, 0)
+	segs << new_segment2(new_point2(5.0, -5.0, m)!, new_point2(5.0, 5.0, m)!)!
+	// Seg 4: T-junction touching vertical seg 3 at (5, 3)
+	segs << new_segment2(new_point2(1.0, 3.0, m)!, new_point2(5.0, 3.0, m)!)!
+	// Segs 5..39: 35 strictly disjoint parallel diagonals
+	for i := 0; i < 35; i++ {
+		off := 20.0 + f64(i) * 2.0
+		segs << new_segment2(new_point2(off, 0.0, m)!, new_point2(off + 1.0, 10.0, m)!)!
+	}
+	assert check_has_intersections_int(segs)! == 1
+	// Expected pairs: (0,1),(0,2),(0,3),(1,2),(1,3),(2,3),(3,4) => 7 pairs
+	assert count_segment_intersections(segs)! == 7
+
+	// Undersized dst fails atomically leaving sentinel untouched
+	sentinel := SegmentPairIntersection{
+		idx_a: 99
+		idx_b: 100
+		valid: false
+	}
+	mut small_dst := [sentinel, sentinel]
+	defer {
+		unsafe { small_dst.free() }
+	}
+	if _ := find_segment_intersections_into(segs, mut small_dst) {
+		assert false
+	} else {
+		expect_err_code(err, err_buffer_too_small)
+	}
+	assert small_dst[0].index_a() == 99 && small_dst[1].index_a() == 99
+
+	mut dst := []SegmentPairIntersection{len: 8}
+	defer {
+		unsafe { dst.free() }
+	}
+	found := find_segment_intersections_into(segs, mut dst)!
+	assert found == 7
+	// Verify canonical ascending (index_a, index_b) order and exact classifications
+	assert dst[0].is_valid() && dst[0].index_a() == 0 && dst[0].index_b() == 1
+		&& dst[0].intersection().kind() == .collinear_overlap
+	assert dst[1].index_a() == 0 && dst[1].index_b() == 2
+		&& dst[1].intersection().kind() == .collinear_overlap
+	assert dst[2].index_a() == 0 && dst[2].index_b() == 3
+		&& dst[2].intersection().kind() == .proper
+	assert dst[6].index_a() == 3 && dst[6].index_b() == 4
+		&& dst[6].intersection().kind() == .touching
+
+	// 4. Large polygon (> 32 vertices) exercises Shamos-Hoey validation path in new_polygon2:
+	//    simple 64-gon accepted; bow-tie self-intersection and duplicate vertex rejected.
+	mut poly_v := []Point2{len: 64}
+	defer {
+		unsafe { poly_v.free() }
+	}
+	for i := 0; i < 64; i++ {
+		ang := 2.0 * math.pi * f64(i) / 64.0
+		poly_v[i] = new_point2(100.0 * math.cos(ang), 100.0 * math.sin(ang), m)!
+	}
+	mut ok_poly := new_polygon2(poly_v)!
+	defer {
+		ok_poly.destroy()
+	}
+	assert ok_poly.len() == 64
+
+	// Swap two adjacent vertices to induce a self-intersection in the 64-gon
+	mut bad_poly_v := []Point2{len: 64}
+	defer {
+		unsafe { bad_poly_v.free() }
+	}
+	for i := 0; i < 64; i++ {
+		bad_poly_v[i] = poly_v[i]
+	}
+	bad_poly_v[10], bad_poly_v[11] = bad_poly_v[11], bad_poly_v[10]
+	if mut p_bad := new_polygon2(bad_poly_v) {
+		p_bad.destroy()
+		assert false
+	} else {
+		expect_err_code(err, err_degenerate)
+	}
+
+	// Duplicate vertex in 64-gon rejected via O(N log N) path
+	bad_poly_v[10] = poly_v[10]
+	bad_poly_v[11] = poly_v[11]
+	bad_poly_v[40] = poly_v[5]
+	if mut p_dup := new_polygon2(bad_poly_v) {
+		p_dup.destroy()
+		assert false
+	} else {
+		expect_err_code(err, err_degenerate)
+	}
+}
+
+fn test_sweep_review_regressions() ! {
+	m := units.unit_meter()
+
+	// 1. Numerator cancellation (X = 2^54) with partially overlapping collinear segment C:
+	//    A=(0,0)->(1,0), B=(-X,-X)->(1,0.5) cross at x=X/(2X+1)~=0.5; C=(-1,0)->(0.25,0) touches A only.
+	//    Expected pairs: (0,1) and (0,2) ONLY (never disjoint (1,2)).
+	x54 := math.ldexp(1.0, 54)
+	mut cancel_segs := []Segment2{cap: 28}
+	defer {
+		unsafe { cancel_segs.free() }
+	}
+	cancel_segs << new_segment2(new_point2(0.0, 0.0, m)!, new_point2(1.0, 0.0, m)!)!
+	cancel_segs << new_segment2(new_point2(-x54, -x54, m)!, new_point2(1.0, 0.5, m)!)!
+	cancel_segs << new_segment2(new_point2(-1.0, 0.0, m)!, new_point2(0.25, 0.0, m)!)!
+	for i := 0; i < 24; i++ {
+		off := 10.0 + f64(i) * 2.0
+		cancel_segs << new_segment2(new_point2(off, 0.0, m)!, new_point2(off + 1.0, 0.0, m)!)!
+	}
+	assert count_segment_intersections(cancel_segs)! == 2
+	mut cancel_dst := []SegmentPairIntersection{len: 4}
+	defer {
+		unsafe { cancel_dst.free() }
+	}
+	cn := find_segment_intersections_into(cancel_segs, mut cancel_dst)!
+	assert cn == 2
+	assert cancel_dst[0].index_a() == 0 && cancel_dst[0].index_b() == 1
+		&& cancel_dst[0].intersection().kind() == .proper
+	assert cancel_dst[1].index_a() == 0 && cancel_dst[1].index_b() == 2
+		&& cancel_dst[1].intersection().kind() == .collinear_overlap
+
+	// 2. Extreme length ratio (1e9) crossing with 24 segments clustered within +-1e-9 of crossing X.
+	mut ratio_segs := []Segment2{cap: 28}
+	defer {
+		unsafe { ratio_segs.free() }
+	}
+	ratio_segs << new_segment2(new_point2(0.0, 0.0, m)!, new_point2(1.0, 1.0, m)!)!
+	ratio_segs << new_segment2(new_point2(-1e9, 1e9 + 1.0, m)!, new_point2(1e9, -1e9 + 1.0, m)!)!
+	for i := 0; i < 24; i++ {
+		dx := f64(i - 12) * 1e-10
+		ratio_segs << new_segment2(new_point2(0.5 + dx, -1.0, m)!, new_point2(0.5 + dx, 2.0, m)!)!
+	}
+	mut brute_ratio := 0
+	for i := 0; i < ratio_segs.len; i++ {
+		for j := i + 1; j < ratio_segs.len; j++ {
+			if segment_intersection(ratio_segs[i], ratio_segs[j])!.kind() != .disjoint {
+				brute_ratio++
+			}
+		}
+	}
+	assert count_segment_intersections(ratio_segs)! == brute_ratio
+
+	// 3. Vertical crossing with finite endpoints whose coordinate span overflows f64 (X = 2^1023, Y = 2^100).
+	x_big := math.ldexp(1.0, 1023)
+	y_big := math.ldexp(1.0, 100)
+	mut vert_segs := []Segment2{cap: 28}
+	defer {
+		unsafe { vert_segs.free() }
+	}
+	vert_segs << new_segment2(new_point2(-x_big, -y_big, m)!, new_point2(x_big, y_big, m)!)!
+	vert_segs << new_segment2(new_point2(0.0, -0.5 * y_big, m)!, new_point2(0.0, 0.5 * y_big, m)!)!
+	pad_step := math.ldexp(1.0, 1015)
+	for i := 0; i < 24; i++ {
+		off := math.ldexp(1.0, 1021) + f64(i) * pad_step
+		vert_segs << new_segment2(new_point2(off, 4.0 * y_big, m)!, new_point2(off +
+			0.5 * pad_step, 4.0 * y_big, m)!)!
+	}
+	assert count_segment_intersections(vert_segs)! == 1
+
+	// 4. Subnormal-product 3-way star at u = 2^-538 meeting at exact (u/3, 0): must find all 3 pairs.
+	u538 := math.ldexp(1.0, -538)
+	mut sub_segs := []Segment2{cap: 28}
+	defer {
+		unsafe { sub_segs.free() }
+	}
+	sub_segs << new_segment2(new_point2(-4.0 * u538, 234.0 * u538, m)!, new_point2(1.0 * u538,
+		-36.0 * u538, m)!)!
+	sub_segs << new_segment2(new_point2(-2.0 * u538, 119.0 * u538, m)!, new_point2(4.0 * u538,
+		-187.0 * u538, m)!)!
+	sub_segs << new_segment2(new_point2(-4.0 * u538, 195.0 * u538, m)!, new_point2(2.0 * u538,
+		-75.0 * u538, m)!)!
+	for i := 0; i < 24; i++ {
+		off := f64(10 + i * 2) * u538
+		sub_segs << new_segment2(new_point2(off, 0.0, m)!, new_point2(off + u538, 0.0, m)!)!
+	}
+	assert count_segment_intersections(sub_segs)! == 3
+
+	// 5. Nested collinear intervals S_i = (i, 0) -> (2n-i, 0): must report exact n*(n-1)/2 pairs
+	//    with O(K) temporary pair storage (no cubic blowup).
+	nn := 80
+	mut nested := []Segment2{len: nn}
+	defer {
+		unsafe { nested.free() }
+	}
+	mut nested_sw := []SweepSeg{len: nn}
+	defer {
+		unsafe { nested_sw.free() }
+	}
+	for i := 0; i < nn; i++ {
+		nested[i] = new_segment2(new_point2(f64(i), 0.0, m)!, new_point2(f64(2 * nn - i), 0.0, m)!)!
+		nested_sw[i] = make_sweep_seg(nested[i], i)
+	}
+	expected_k := nn * (nn - 1) / 2
+	assert count_segment_intersections(nested)! == expected_k
+	mut pb := new_pair_buf(nn)
+	defer {
+		pb.destroy()
+	}
+	bentley_ottmann_pairs(nested_sw, mut pb)!
+	assert pb.len == expected_k
+	// Buffer capacity after doubling stays strictly bounded by 2 * K (vs O(N^3) = ~170,000)
+	assert pb.data.len <= expected_k * 2
 }

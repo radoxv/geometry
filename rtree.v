@@ -6,6 +6,14 @@ import kernels.units
 import math
 import memory
 
+// BulkLoadPolicy selects the bottom-up packing strategy used by bulk_load_rtree_with_policy[T].
+// Zero value .unset fails closed.
+pub enum BulkLoadPolicy {
+	unset
+	morton
+	str
+}
+
 // RTreeConfig configures a bounded 2D RTree[T].
 // Requires a valid linear length unit, max_entries >= 4, and max_items >= 1.
 pub struct RTreeConfig {
@@ -378,6 +386,357 @@ pub fn bulk_load_rtree[T](cfg RTreeConfig, items []RTreeItem[T]) !RTree[T] {
 		height++
 	}
 	rt.root = prev_start
+	rt.tree_height = height
+	rt.node_len = cur_node_idx
+	ok = true
+	return rt
+}
+
+struct StrEntry {
+	cx  f64
+	cy  f64
+	idx int
+}
+
+@[inline]
+fn str_entry_less(a StrEntry, b StrEntry, by_y bool) bool {
+	if by_y {
+		return a.cy < b.cy || (a.cy == b.cy && (a.cx < b.cx || (a.cx == b.cx && a.idx < b.idx)))
+	}
+	return a.cx < b.cx || (a.cx == b.cx && (a.cy < b.cy || (a.cy == b.cy && a.idx < b.idx)))
+}
+
+fn str_insertion_sort(mut arr []StrEntry, lo int, hi int, by_y bool) {
+	for i := lo + 1; i < hi; i++ {
+		key := arr[i]
+		mut j := i - 1
+		for j >= lo && str_entry_less(key, arr[j], by_y) {
+			arr[j + 1] = arr[j]
+			j--
+		}
+		arr[j + 1] = key
+	}
+}
+
+fn str_sift_down(mut arr []StrEntry, base int, count int, start int, by_y bool) {
+	mut root := start
+	half := count / 2
+	for root < half {
+		left := root * 2 + 1
+		right := left + 1
+		mut largest := left
+		if right < count && str_entry_less(arr[base + left], arr[base + right], by_y) {
+			largest = right
+		}
+		if !str_entry_less(arr[base + root], arr[base + largest], by_y) {
+			break
+		}
+		tmp := arr[base + root]
+		arr[base + root] = arr[base + largest]
+		arr[base + largest] = tmp
+		root = largest
+	}
+}
+
+fn str_heapsort(mut arr []StrEntry, lo int, hi int, by_y bool) {
+	count := hi - lo
+	if count <= 1 {
+		return
+	}
+	for i := count / 2 - 1; i >= 0; i-- {
+		str_sift_down(mut arr, lo, count, i, by_y)
+	}
+	for end := count - 1; end > 0; end-- {
+		tmp := arr[lo]
+		arr[lo] = arr[lo + end]
+		arr[lo + end] = tmp
+		str_sift_down(mut arr, lo, end, 0, by_y)
+	}
+}
+
+fn str_sort_range(mut arr []StrEntry, start int, end int, by_y bool) {
+	n := end - start
+	if n <= 16 {
+		str_insertion_sort(mut arr, start, end, by_y)
+		return
+	}
+	mut depth_limit := 0
+	mut t := n
+	for t > 1 {
+		t >>= 1
+		depth_limit += 2
+	}
+	mut lo_stack := [128]int{}
+	mut hi_stack := [128]int{}
+	mut d_stack := [128]int{}
+	mut sp := 1
+	lo_stack[0] = start
+	hi_stack[0] = end
+	d_stack[0] = depth_limit
+	for sp > 0 {
+		sp--
+		lo := lo_stack[sp]
+		hi := hi_stack[sp]
+		d := d_stack[sp]
+		len := hi - lo
+		if len <= 16 {
+			str_insertion_sort(mut arr, lo, hi, by_y)
+			continue
+		}
+		if d <= 0 || sp + 2 >= 128 {
+			str_heapsort(mut arr, lo, hi, by_y)
+			continue
+		}
+		mid := lo + (len >> 1)
+		last := hi - 1
+		if str_entry_less(arr[mid], arr[lo], by_y) {
+			arr[lo], arr[mid] = arr[mid], arr[lo]
+		}
+		if str_entry_less(arr[last], arr[lo], by_y) {
+			arr[lo], arr[last] = arr[last], arr[lo]
+		}
+		if str_entry_less(arr[last], arr[mid], by_y) {
+			arr[mid], arr[last] = arr[last], arr[mid]
+		}
+		pivot := arr[mid]
+		mut i := lo
+		mut j := last
+		for {
+			for str_entry_less(arr[i], pivot, by_y) {
+				i++
+			}
+			for str_entry_less(pivot, arr[j], by_y) {
+				j--
+			}
+			if i >= j {
+				break
+			}
+			tmp := arr[i]
+			arr[i] = arr[j]
+			arr[j] = tmp
+			i++
+			j--
+		}
+		split := j + 1
+		left_len := split - lo
+		right_len := hi - split
+		if left_len > right_len {
+			if left_len > 1 {
+				lo_stack[sp] = lo
+				hi_stack[sp] = split
+				d_stack[sp] = d - 1
+				sp++
+			}
+			if right_len > 1 {
+				lo_stack[sp] = split
+				hi_stack[sp] = hi
+				d_stack[sp] = d - 1
+				sp++
+			}
+		} else {
+			if right_len > 1 {
+				lo_stack[sp] = split
+				hi_stack[sp] = hi
+				d_stack[sp] = d - 1
+				sp++
+			}
+			if left_len > 1 {
+				lo_stack[sp] = lo
+				hi_stack[sp] = split
+				d_stack[sp] = d - 1
+				sp++
+			}
+		}
+	}
+}
+
+fn str_slice_cap(num_nodes int, m int) int {
+	mut s := int(math.ceil(math.sqrt(f64(num_nodes))))
+	if s < 1 {
+		s = 1
+	}
+	cap_u64 := u64(s) * u64(m)
+	if cap_u64 > u64(2147483647) {
+		return 2147483647
+	}
+	return int(cap_u64)
+}
+
+// bulk_load_rtree_with_policy constructs a bottom-up packed RTree[T] over items using the explicit BulkLoadPolicy
+// (.morton for 16-bit Z-order packing identical to bulk_load_rtree, or .str for Sort-Tile-Recursive X-slice/Y-tile
+// packing at every level). Preserves original insertion IDs for deterministic nearest_into tie-breaking.
+// Fails closed on .unset policy, invalid config, items.len > cfg.max_items, or unit/bounds errors without leaking.
+pub fn bulk_load_rtree_with_policy[T](cfg RTreeConfig, items []RTreeItem[T], policy BulkLoadPolicy) !RTree[T] {
+	if policy == .unset {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'rtree bulk_load policy must not be unset')
+	}
+	if policy == .morton {
+		return bulk_load_rtree[T](cfg, items)
+	}
+	cfg.validate()!
+	if items.len > cfg.max_items {
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'bulk_load items exceed max_items')
+	}
+	if items.len == 0 {
+		return new_rtree[T](cfg)
+	}
+	for it in items {
+		if !it.bounds.is_valid() {
+			return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized item bounds2')
+		}
+		validate_same_length_unit(cfg.unit, it.bounds.u)!
+	}
+
+	m := cfg.max_entries
+	leaf_nodes := 1 + (items.len - 1) / m
+	mut total_nodes_u64 := u64(0)
+	mut lvl_count := leaf_nodes
+	for {
+		total_nodes_u64 = memory.checked_add_u64(total_nodes_u64, u64(lvl_count))!
+		if total_nodes_u64 > u64(2147483647) {
+			return errors.new_literal(err_overflow, .invalid_input, 'rtree node capacity overflow')
+		}
+		if lvl_count == 1 {
+			break
+		}
+		lvl_count = 1 + (lvl_count - 1) / m
+	}
+	total_nodes := int(total_nodes_u64)
+	slot_check := memory.checked_mul_u64(total_nodes_u64, u64(m))!
+	if slot_check > u64(2147483647) {
+		return errors.new_literal(err_overflow, .invalid_input, 'rtree slot capacity overflow')
+	}
+
+	mut cur_entries := []StrEntry{len: items.len}
+	defer {
+		unsafe { cur_entries.free() }
+	}
+	mut next_entries := []StrEntry{len: leaf_nodes}
+	defer {
+		unsafe { next_entries.free() }
+	}
+	for i := 0; i < items.len; i++ {
+		b := items[i].bounds
+		cur_entries[i] = StrEntry{
+			cx:  0.5 * b.min_xv + 0.5 * b.max_xv
+			cy:  0.5 * b.min_yv + 0.5 * b.max_yv
+			idx: i
+		}
+	}
+
+	mut rt := new_rtree_with_node_cap[T](cfg, total_nodes)!
+	mut ok := false
+	defer {
+		if !ok {
+			rt.destroy()
+		}
+	}
+	for i := 0; i < items.len; i++ {
+		rt.items.set(i, RTreeHit[T]{
+			bounds: items[i].bounds
+			item:   items[i].item
+		})!
+	}
+	rt.item_len = items.len
+
+	mut cur_node_idx := 0
+	if leaf_nodes > 1 {
+		str_sort_range(mut cur_entries, 0, items.len, false)
+		slice_cap := str_slice_cap(leaf_nodes, m)
+		mut s_start := 0
+		for s_start < items.len {
+			rem := items.len - s_start
+			s_end := if slice_cap < rem { s_start + slice_cap } else { items.len }
+			str_sort_range(mut cur_entries, s_start, s_end, true)
+			s_start = s_end
+		}
+	}
+	mut produced := 0
+	for ni := 0; ni < leaf_nodes; ni++ {
+		start := ni * m
+		rem_i := items.len - start
+		end := if m < rem_i { start + m } else { items.len }
+		slot_start := cur_node_idx * m
+		first_idx := cur_entries[start].idx
+		mut mbr := items[first_idx].bounds
+		for k := start; k < end; k++ {
+			idx := cur_entries[k].idx
+			b := items[idx].bounds
+			mbr = bounds_union_raw(mbr, b)
+			rt.slots.set(slot_start + (k - start), RTreeSlot{
+				bounds: b
+				child:  idx
+			})!
+		}
+		rt.nodes.set(cur_node_idx, RTreeNode{
+			bounds:     mbr
+			is_leaf:    true
+			count:      end - start
+			slot_start: slot_start
+		})!
+		next_entries[produced] = StrEntry{
+			cx:  0.5 * mbr.min_xv + 0.5 * mbr.max_xv
+			cy:  0.5 * mbr.min_yv + 0.5 * mbr.max_yv
+			idx: cur_node_idx
+		}
+		produced++
+		cur_node_idx++
+	}
+
+	mut prev_count := produced
+	mut height := 1
+	for prev_count > 1 {
+		next_count := 1 + (prev_count - 1) / m
+		if next_count > 1 {
+			str_sort_range(mut next_entries, 0, prev_count, false)
+			slice_cap := str_slice_cap(next_count, m)
+			mut s_start := 0
+			for s_start < prev_count {
+				rem := prev_count - s_start
+				s_end := if slice_cap < rem { s_start + slice_cap } else { prev_count }
+				str_sort_range(mut next_entries, s_start, s_end, true)
+				s_start = s_end
+			}
+		}
+		for i := 0; i < prev_count; i++ {
+			cur_entries[i] = next_entries[i]
+		}
+		produced = 0
+		for ni := 0; ni < next_count; ni++ {
+			start := ni * m
+			rem_p := prev_count - start
+			end := if m < rem_p { start + m } else { prev_count }
+			slot_start := cur_node_idx * m
+			first_child := cur_entries[start].idx
+			mut mbr := rt.nodes.at(first_child)!.bounds
+			for k := start; k < end; k++ {
+				child_idx := cur_entries[k].idx
+				cb := rt.nodes.at(child_idx)!.bounds
+				mbr = bounds_union_raw(mbr, cb)
+				rt.slots.set(slot_start + (k - start), RTreeSlot{
+					bounds: cb
+					child:  child_idx
+				})!
+			}
+			rt.nodes.set(cur_node_idx, RTreeNode{
+				bounds:     mbr
+				is_leaf:    false
+				count:      end - start
+				slot_start: slot_start
+			})!
+			next_entries[produced] = StrEntry{
+				cx:  0.5 * mbr.min_xv + 0.5 * mbr.max_xv
+				cy:  0.5 * mbr.min_yv + 0.5 * mbr.max_yv
+				idx: cur_node_idx
+			}
+			produced++
+			cur_node_idx++
+		}
+		prev_count = produced
+		height++
+	}
+
+	rt.root = next_entries[0].idx
 	rt.tree_height = height
 	rt.node_len = cur_node_idx
 	ok = true

@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "geometry-core"
-intent = "Verify explicit-unit Point2/Point3 hypot distance and unit-mismatch rejection, Bounds2 min<=max validation and closed overlap/intersection, Shewchuk exact orient2d and incircle predicates near degeneracies, segment intersection, OGC Polygon2/convex_hull, O(H) 0-heap rotating calipers (is_convex, diameter, width, min-area and min-perimeter OrientedBox2, non-convex and zero-value fail-closed rejection), negative-coordinate spatial-hashing Grid with atomic limits, 2D RTree parent-MBR containment invariant with Morton bulk loading and exact k-NN, and zero-value fail-closed behaviour in root module geometry."
+intent = "Verify explicit-unit Point2/Point3 hypot distance and unit-mismatch rejection, Bounds2 min<=max validation and closed overlap/intersection, Shewchuk exact orient2d and incircle predicates near degeneracies, segment intersection, exact Shamos-Hoey and Bentley-Ottmann sweep-line multi-segment intersection detection/reporting across degeneracies, OGC Polygon2/convex_hull, O(H) 0-heap rotating calipers (is_convex, diameter, width, min-area and min-perimeter OrientedBox2, non-convex and zero-value fail-closed rejection), negative-coordinate spatial-hashing Grid with atomic limits, 2D RTree parent-MBR containment invariant with Morton and STR bulk loading and exact k-NN, and zero-value fail-closed behaviour in root module geometry."
 
 [use]
 profile = "geometry-api@1"
@@ -13,8 +13,8 @@ indirect = "none"
 
 [bind]
 code = [
-  "geometry.v", "predicates.v", "bounds.v", "polygon.v", "calipers.v", "grid.v", "rtree.v",
-  "geometry_test.v", "geometry_laws_test.v",
+  "geometry.v", "predicates.v", "bounds.v", "polygon.v", "calipers.v", "sweep.v", "grid.v",
+  "rtree.v", "geometry_test.v", "geometry_laws_test.v",
 ]
 
 [cases.point-hypot-distance-and-unit-convert]
@@ -178,6 +178,47 @@ then.ok = false
 then.error_code = "180004"
 then.category = "invalid_input"
 then.bool_output = false
+
+[cases.rtree-str-bulk-load-parity-and-knn-ties]
+at = ["unit"]
+writes = ["index", "dst"]
+when.operation = "rtree_str_parity"
+when.int_input = 24
+when.int_arg = 4
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.int_output = 4
+then.text_output = "knn=100,104,108,112|range_eq=1"
+
+[cases.rtree-bulk-load-unset-policy-rejected]
+at = ["unit"]
+writes = []
+when.operation = "rtree_bulk_unset_policy"
+then.ok = false
+then.error_code = "180005"
+then.category = "invalid_input"
+
+[cases.sweep-line-exact-intersections-and-degeneracies]
+at = ["unit"]
+writes = ["dst"]
+when.operation = "sweep_line_degeneracies"
+when.int_input = 35
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.int_output = 7
+then.text_output = "has=1|cnt=7|k0=collinear_overlap|k2=proper|k6=touching"
+
+[cases.sweep-line-undersized-dst-atomic-rejected]
+at = ["unit"]
+writes = []
+when.operation = "sweep_line_small_dst"
+when.int_limit = 2
+then.ok = false
+then.error_code = "180008"
+then.category = "invalid_input"
+then.bool_output = true
 
 [approval]
 behavior_ref = "dr2b:0272bcac80e0"

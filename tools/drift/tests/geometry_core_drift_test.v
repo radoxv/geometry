@@ -74,6 +74,21 @@ fn check_poly_is_convex_int(p &geometry.Polygon2) !int {
 	return if is_c { 1 } else { 0 }
 }
 
+fn check_sweep_has_int(segs []geometry.Segment2) !int {
+	has := geometry.has_segment_intersections(segs)!
+	return if has { 1 } else { 0 }
+}
+
+fn seg_inter_kind_label(k geometry.SegmentIntersectionKind) string {
+	return match k {
+		.unset { 'unset' }
+		.disjoint { 'disjoint' }
+		.proper { 'proper' }
+		.touching { 'touching' }
+		.collinear_overlap { 'collinear_overlap' }
+	}
+}
+
 fn run_geometry_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	op := ctx.when_str(case_id, 'operation')!
 	m := units.unit_meter()
@@ -560,6 +575,167 @@ fn run_geometry_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				}
 			}
 		}
+		'rtree_str_parity' {
+			count := int(ctx.when_int(case_id, 'int_input')!)
+			k := int(ctx.when_int(case_id, 'int_arg')!)
+			cfg := geometry.RTreeConfig{
+				unit:        m
+				max_entries: 4
+				max_items:   count
+			}
+			mut items := []geometry.RTreeItem[int]{len: count}
+			defer {
+				unsafe { items.free() }
+			}
+			for i := 0; i < count; i++ {
+				ring := i % 4
+				dist := f64(ring + 1) * 5.0
+				sx := if (i & 4) == 0 { dist } else { -dist }
+				sy := if (i & 8) == 0 { dist } else { -dist }
+				items[i] = geometry.RTreeItem[int]{
+					bounds: geometry.new_bounds2(sx - 0.5, sy - 0.5, sx + 0.5, sy + 0.5, m)!
+					item:   100 + i
+				}
+			}
+			index_before = 'empty'
+			mut rt_m := geometry.bulk_load_rtree_with_policy[int](cfg, items, .morton)!
+			defer {
+				rt_m.destroy()
+			}
+			mut rt_s := geometry.bulk_load_rtree_with_policy[int](cfg, items, .str)!
+			defer {
+				rt_s.destroy()
+			}
+			rt_m.verify_invariants()!
+			rt_s.verify_invariants()!
+			q := geometry.new_bounds2(-12.0, -12.0, 12.0, 12.0, m)!
+			cm := rt_m.count_query(q)!
+			cs := rt_s.count_query(q)!
+			mut knn_m := []geometry.NearestHit[int]{len: k}
+			mut knn_s := []geometry.NearestHit[int]{len: k}
+			defer {
+				unsafe {
+					knn_m.free()
+					knn_s.free()
+				}
+			}
+			dst_before = 'item0=${knn_s[0].item}'
+			origin := geometry.new_point2(0.0, 0.0, m)!
+			nm := rt_m.nearest_into(origin, k, mut knn_m)!
+			ns := rt_s.nearest_into(origin, k, mut knn_s)!
+			mut exact_eq := nm == ns && cm == cs
+			for i := 0; i < ns; i++ {
+				if knn_m[i].item != knn_s[i].item || knn_m[i].distance != knn_s[i].distance {
+					exact_eq = false
+				}
+			}
+			bool_out = exact_eq && rt_s.len() == count
+			int_out = i64(ns)
+			req_i := if cm == cs { 1 } else { 0 }
+			text_out = 'knn=${knn_s[0].item},${knn_s[1].item},${knn_s[2].item},${knn_s[3].item}|range_eq=${req_i}'
+			index_after = 'len=${rt_s.len()}'
+			dst_after = 'item0=${knn_s[0].item}'
+		}
+		'rtree_bulk_unset_policy' {
+			cfg := geometry.RTreeConfig{
+				unit:        m
+				max_entries: 4
+				max_items:   8
+			}
+			empty_items := []geometry.RTreeItem[int]{}
+			if mut rt := geometry.bulk_load_rtree_with_policy[int](cfg, empty_items, .unset) {
+				rt.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'sweep_line_degeneracies' {
+			pad := int(ctx.when_int(case_id, 'int_input')!)
+			mut segs := []geometry.Segment2{cap: 5 + pad}
+			defer {
+				unsafe { segs.free() }
+			}
+			segs << geometry.new_segment2(geometry.new_point2(0.0, 0.0, m)!, geometry.new_point2(10.0,
+				0.0, m)!)!
+			segs << geometry.new_segment2(geometry.new_point2(4.0, 0.0, m)!, geometry.new_point2(14.0,
+				0.0, m)!)!
+			segs << geometry.new_segment2(geometry.new_point2(0.0, 0.0, m)!, geometry.new_point2(10.0,
+				0.0, m)!)!
+			segs << geometry.new_segment2(geometry.new_point2(5.0, -5.0, m)!, geometry.new_point2(5.0,
+				5.0, m)!)!
+			segs << geometry.new_segment2(geometry.new_point2(1.0, 3.0, m)!, geometry.new_point2(5.0,
+				3.0, m)!)!
+			for i := 0; i < pad; i++ {
+				off := 20.0 + f64(i) * 2.0
+				segs << geometry.new_segment2(geometry.new_point2(off, 0.0, m)!, geometry.new_point2(off +
+					1.0, 10.0, m)!)!
+			}
+			has_i := check_sweep_has_int(segs)!
+			cnt := geometry.count_segment_intersections(segs)!
+			mut dst := []geometry.SegmentPairIntersection{len: cnt + 1}
+			defer {
+				unsafe { dst.free() }
+			}
+			dst_before = 'v0=${dst[0].is_valid()}'
+			found := geometry.find_segment_intersections_into(segs, mut dst)!
+			mut ordered := found == cnt && found == 7
+			for i := 1; i < found; i++ {
+				if dst[i].index_a() < dst[i - 1].index_a() || (dst[i].index_a() == dst[i - 1].index_a()
+					&& dst[i].index_b() <= dst[i - 1].index_b()) {
+					ordered = false
+				}
+			}
+			bool_out = ordered && has_i == 1
+			int_out = i64(found)
+			k0 := seg_inter_kind_label(dst[0].intersection().kind())
+			k2 := seg_inter_kind_label(dst[2].intersection().kind())
+			k6 := seg_inter_kind_label(dst[6].intersection().kind())
+			text_out = 'has=${has_i}|cnt=${cnt}|k0=${k0}|k2=${k2}|k6=${k6}'
+			dst_after = 'v0=${dst[0].is_valid()}'
+		}
+		'sweep_line_small_dst' {
+			cap_n := int(ctx.when_int(case_id, 'int_limit')!)
+			mut segs := []geometry.Segment2{cap: 40}
+			defer {
+				unsafe { segs.free() }
+			}
+			segs << geometry.new_segment2(geometry.new_point2(0.0, 0.0, m)!, geometry.new_point2(10.0,
+				0.0, m)!)!
+			segs << geometry.new_segment2(geometry.new_point2(4.0, 0.0, m)!, geometry.new_point2(14.0,
+				0.0, m)!)!
+			segs << geometry.new_segment2(geometry.new_point2(0.0, 0.0, m)!, geometry.new_point2(10.0,
+				0.0, m)!)!
+			segs << geometry.new_segment2(geometry.new_point2(5.0, -5.0, m)!, geometry.new_point2(5.0,
+				5.0, m)!)!
+			for i := 0; i < 32; i++ {
+				off := 20.0 + f64(i) * 2.0
+				segs << geometry.new_segment2(geometry.new_point2(off, 0.0, m)!, geometry.new_point2(off +
+					1.0, 10.0, m)!)!
+			}
+			mut small_dst := []geometry.SegmentPairIntersection{len: cap_n}
+			defer {
+				unsafe { small_dst.free() }
+			}
+			dst_before = 'v0=${small_dst[0].is_valid()}'
+			if _ := geometry.find_segment_intersections_into(segs, mut small_dst) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			mut untouched := true
+			for item in small_dst {
+				if item.is_valid() {
+					untouched = false
+				}
+			}
+			bool_out = untouched
+			dst_after = 'v0=${small_dst[0].is_valid()}'
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -631,6 +807,10 @@ fn test_geometry_core_contract() ! {
 		'calipers-min-area-and-min-perimeter-obb',
 		'calipers-non-convex-polygon-rejected',
 		'calipers-zero-value-polygon-rejected',
+		'rtree-str-bulk-load-parity-and-knn-ties',
+		'rtree-bulk-load-unset-policy-rejected',
+		'sweep-line-exact-intersections-and-degeneracies',
+		'sweep-line-undersized-dst-atomic-rejected',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'geometry-core'
