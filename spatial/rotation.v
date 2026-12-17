@@ -39,20 +39,117 @@ fn clean_neg_zero(v f64) f64 {
 	return if v == 0.0 { 0.0 } else { v }
 }
 
-// quaternion_normalize constructs a unit Quaternion by normalizing (w, x, y, z) with overflow-safe scaled hypot.
-// Rejects non-finite components and zero/subnormal norm with err_invalid_coords / err_not_unit.
+fn grow_exp16_thresh(mut h [16]f64, hlen int, b f64) int {
+	if b == 0.0 {
+		return hlen
+	}
+	mut q := b
+	mut out := 0
+	for i := 0; i < hlen; i++ {
+		e := h[i]
+		sum := q + e
+		bv := sum - q
+		av := sum - bv
+		err := (q - av) + (e - bv)
+		if err != 0.0 {
+			h[out] = err
+			out++
+		}
+		q = sum
+	}
+	if q != 0.0 {
+		h[out] = q
+		out++
+	}
+	return out
+}
+
+// norm_below_min_threshold checks whether ||(sw, sx, sy, sz)|| * 2^exp < 1e-300 strictly
+// using an exact Shewchuk grow-expansion over the squared scaled components minus lim_s^2.
+fn norm_below_min_threshold(sw f64, sx f64, sy f64, sz f64, exp int) bool {
+	if exp > -995 {
+		return false
+	}
+	if exp < -998 {
+		return true
+	}
+	lim_s := math.ldexp(1e-300, -exp)
+	aw := math.abs(sw)
+	ax := math.abs(sx)
+	ay := math.abs(sy)
+	az := math.abs(sz)
+	if aw >= lim_s || ax >= lim_s || ay >= lim_s || az >= lim_s {
+		return false
+	}
+	l_hi := lim_s * lim_s
+	l_lo := math.fma(lim_s, lim_s, -l_hi)
+	w_hi := aw * aw
+	w_lo := math.fma(aw, aw, -w_hi)
+	x_hi := ax * ax
+	x_lo := math.fma(ax, ax, -x_hi)
+	y_hi := ay * ay
+	y_lo := math.fma(ay, ay, -y_hi)
+	z_hi := az * az
+	z_lo := math.fma(az, az, -z_hi)
+	mut h := [16]f64{}
+	mut hlen := 0
+	hlen = grow_exp16_thresh(mut h, hlen, -l_lo)
+	hlen = grow_exp16_thresh(mut h, hlen, -l_hi)
+	hlen = grow_exp16_thresh(mut h, hlen, w_lo)
+	hlen = grow_exp16_thresh(mut h, hlen, w_hi)
+	hlen = grow_exp16_thresh(mut h, hlen, x_lo)
+	hlen = grow_exp16_thresh(mut h, hlen, x_hi)
+	hlen = grow_exp16_thresh(mut h, hlen, y_lo)
+	hlen = grow_exp16_thresh(mut h, hlen, y_hi)
+	hlen = grow_exp16_thresh(mut h, hlen, z_lo)
+	hlen = grow_exp16_thresh(mut h, hlen, z_hi)
+	return hlen > 0 && h[hlen - 1] < 0.0
+}
+
+// quaternion_normalize constructs a unit Quaternion by normalizing (w, x, y, z) with overflow/underflow-safe scaling.
+// Rejects non-finite components and zero/subnormal norm (< 1e-300) with err_invalid_coords / err_not_unit.
 pub fn quaternion_normalize(w f64, x f64, y f64, z f64) !Quaternion {
 	if !math.is_finite(w) || !math.is_finite(x) || !math.is_finite(y) || !math.is_finite(z) {
 		return errors.new_literal(err_invalid_coords, .invalid_input, 'quaternion components must be finite')
 	}
-	n := norm4_scaled(w, x, y, z)
-	if n == 0.0 || !math.is_finite(n) || n < 1e-300 {
+	max_c := math.max(math.max(math.abs(w), math.abs(x)), math.max(math.abs(y), math.abs(z)))
+	if max_c == 0.0 {
 		return errors.new_literal(err_not_unit, .invalid_input, 'quaternion norm cannot be normalized')
 	}
-	nw := w / n
-	nx := x / n
-	ny := y / n
-	nz := z / n
+	if max_c >= 1e-140 && max_c <= 1e140 {
+		n := math.sqrt(w * w + x * x + y * y + z * z)
+		if n == 0.0 || !math.is_finite(n) {
+			return errors.new_literal(err_not_unit, .invalid_input, 'quaternion norm cannot be normalized')
+		}
+		nw := w / n
+		nx := x / n
+		ny := y / n
+		nz := z / n
+		if !math.is_finite(nw) || !math.is_finite(nx) || !math.is_finite(ny)
+			|| !math.is_finite(nz) {
+			return errors.new_literal(err_not_unit, .invalid_input, 'normalized quaternion components must be finite')
+		}
+		return Quaternion{
+			wv:    nw
+			xv:    nx
+			yv:    ny
+			zv:    nz
+			valid: true
+		}
+	}
+	_, exp := math.frexp(max_c)
+	sw := math.ldexp(w, -exp)
+	sx := math.ldexp(x, -exp)
+	sy := math.ldexp(y, -exp)
+	sz := math.ldexp(z, -exp)
+	sn := math.sqrt(sw * sw + sx * sx + sy * sy + sz * sz)
+	if sn == 0.0 || !math.is_finite(sn) || norm_below_min_threshold(sw, sx, sy, sz, exp) {
+		return errors.new_literal(err_not_unit, .invalid_input, 'quaternion norm cannot be normalized')
+	}
+	nw := sw / sn
+	nx := sx / sn
+	ny := sy / sn
+	nz := sz / sn
 	if !math.is_finite(nw) || !math.is_finite(nx) || !math.is_finite(ny) || !math.is_finite(nz) {
 		return errors.new_literal(err_not_unit, .invalid_input, 'normalized quaternion components must be finite')
 	}
@@ -87,14 +184,38 @@ pub fn quaternion_from_axis_angle(ax f64, ay f64, az f64, angle_rad f64) !Quater
 		|| !math.is_finite(angle_rad) {
 		return errors.new_literal(err_invalid_coords, .invalid_input, 'axis and angle must be finite')
 	}
-	n := math.hypot(math.hypot(ax, ay), az)
-	if n == 0.0 || !math.is_finite(n) || n < 1e-300 {
+	max_a := math.max(math.abs(ax), math.max(math.abs(ay), math.abs(az)))
+	if max_a == 0.0 {
 		return errors.new_literal(err_not_unit, .invalid_input, 'rotation axis must be non-zero')
 	}
+	mut ux := 0.0
+	mut uy := 0.0
+	mut uz := 0.0
+	if max_a >= 1e-140 && max_a <= 1e140 {
+		n := math.sqrt(ax * ax + ay * ay + az * az)
+		if n == 0.0 || !math.is_finite(n) {
+			return errors.new_literal(err_not_unit, .invalid_input, 'rotation axis must be non-zero')
+		}
+		ux = ax / n
+		uy = ay / n
+		uz = az / n
+	} else {
+		_, exp := math.frexp(max_a)
+		sax := math.ldexp(ax, -exp)
+		say := math.ldexp(ay, -exp)
+		saz := math.ldexp(az, -exp)
+		sn := math.sqrt(sax * sax + say * say + saz * saz)
+		if sn == 0.0 || !math.is_finite(sn) || norm_below_min_threshold(sax, say, saz, 0.0, exp) {
+			return errors.new_literal(err_not_unit, .invalid_input, 'rotation axis must be non-zero')
+		}
+		ux = sax / sn
+		uy = say / sn
+		uz = saz / sn
+	}
 	half := 0.5 * angle_rad
-	s := math.sin(half) / n
+	s := math.sin(half)
 	c := math.cos(half)
-	return quaternion_normalize(c, ax * s, ay * s, az * s)
+	return quaternion_normalize(c, ux * s, uy * s, uz * s)
 }
 
 // quaternion_from_euler constructs a unit Quaternion from Euler angles (roll about X, pitch about Y,
@@ -266,35 +387,52 @@ pub fn (q Quaternion) mul(other Quaternion) !Quaternion {
 	return quaternion_normalize(w, x, y, z)
 }
 
+fn rotate_row_safe(m0 f64, m1 f64, m2 f64, vx f64, vy f64, vz f64) !f64 {
+	p0 := m0 * vx
+	p1 := m1 * vy
+	p2 := m2 * vz
+	min_norm := 2.2250738585072014e-308
+	if math.is_finite(p0) && math.is_finite(p1) && math.is_finite(p2) {
+		sum := (p0 + p1) + p2
+		if math.is_finite(sum) {
+			// Retry with upward scaling when a participating nonzero product rounds into subnormals
+			// while the row stays safely away from overflow, preventing subnormal double-rounding.
+			has_sub := (m0 != 0.0 && vx != 0.0 && math.abs(p0) < min_norm)
+				|| (m1 != 0.0 && vy != 0.0 && math.abs(p1) < min_norm)
+				|| (m2 != 0.0 && vz != 0.0 && math.abs(p2) < min_norm)
+			row_max := math.max(math.abs(p0), math.max(math.abs(p1), math.abs(p2)))
+			if !has_sub || row_max >= 1e280 {
+				return sum
+			}
+			ux := if m0 != 0.0 { math.ldexp(vx, 64) } else { 0.0 }
+			uy := if m1 != 0.0 { math.ldexp(vy, 64) } else { 0.0 }
+			uz := if m2 != 0.0 { math.ldexp(vz, 64) } else { 0.0 }
+			if math.is_finite(ux) && math.is_finite(uy) && math.is_finite(uz) {
+				up_sum := (m0 * ux + m1 * uy) + m2 * uz
+				if math.is_finite(up_sum) {
+					return math.ldexp(up_sum, -64)
+				}
+			}
+			return sum
+		}
+	}
+	sx := math.ldexp(vx, -4)
+	sy := math.ldexp(vy, -4)
+	sz := math.ldexp(vz, -4)
+	res := math.ldexp((m0 * sx + m1 * sy) + m2 * sz, 4)
+	if !math.is_finite(res) {
+		return errors.new_literal(err_invalid_coords, .invalid_input, 'rotated vector overflow')
+	}
+	return res
+}
+
 // rotate_vec3 actively rotates 3D vector (vx, vy, vz) by unit quaternion q.
 pub fn (q Quaternion) rotate_vec3(vx f64, vy f64, vz f64) !(f64, f64, f64) {
 	if !q.is_valid() {
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized quaternion')
 	}
-	if !math.is_finite(vx) || !math.is_finite(vy) || !math.is_finite(vz) {
-		return errors.new_literal(err_invalid_coords, .invalid_input, 'vector components must be finite')
-	}
-	max_v := math.max(math.abs(vx), math.max(math.abs(vy), math.abs(vz)))
-	if max_v == 0.0 {
-		return 0.0, 0.0, 0.0
-	}
-	_, exp := math.frexp(max_v)
-	sx := math.ldexp(vx, -exp)
-	sy := math.ldexp(vy, -exp)
-	sz := math.ldexp(vz, -exp)
-	tx := 2.0 * (q.yv * sz - q.zv * sy)
-	ty := 2.0 * (q.zv * sx - q.xv * sz)
-	tz := 2.0 * (q.xv * sy - q.yv * sx)
-	srx := sx + q.wv * tx + (q.yv * tz - q.zv * ty)
-	sry := sy + q.wv * ty + (q.zv * tx - q.xv * tz)
-	srz := sz + q.wv * tz + (q.xv * ty - q.yv * tx)
-	rx := math.ldexp(srx, exp)
-	ry := math.ldexp(sry, exp)
-	rz := math.ldexp(srz, exp)
-	if !math.is_finite(rx) || !math.is_finite(ry) || !math.is_finite(rz) {
-		return errors.new_literal(err_invalid_coords, .invalid_input, 'rotated vector overflow')
-	}
-	return rx, ry, rz
+	r := rotation_from_quaternion(q)!
+	return r.rotate_vec3(vx, vy, vz)
 }
 
 // to_rotation converts q to its equivalent SO(3) 3x3 Rotation matrix.
@@ -632,19 +770,18 @@ pub fn (r Rotation) rotate_vec3(vx f64, vy f64, vz f64) !(f64, f64, f64) {
 	if max_v == 0.0 {
 		return 0.0, 0.0, 0.0
 	}
-	_, exp := math.frexp(max_v)
-	sx := math.ldexp(vx, -exp)
-	sy := math.ldexp(vy, -exp)
-	sz := math.ldexp(vz, -exp)
-	srx := r.m[0] * sx + r.m[1] * sy + r.m[2] * sz
-	sry := r.m[3] * sx + r.m[4] * sy + r.m[5] * sz
-	srz := r.m[6] * sx + r.m[7] * sy + r.m[8] * sz
-	rx := math.ldexp(srx, exp)
-	ry := math.ldexp(sry, exp)
-	rz := math.ldexp(srz, exp)
-	if !math.is_finite(rx) || !math.is_finite(ry) || !math.is_finite(rz) {
-		return errors.new_literal(err_invalid_coords, .invalid_input, 'rotated vector overflow')
+	if max_v < 1e-290 {
+		sx := math.ldexp(vx, 64)
+		sy := math.ldexp(vy, 64)
+		sz := math.ldexp(vz, 64)
+		srx := r.m[0] * sx + r.m[1] * sy + r.m[2] * sz
+		sry := r.m[3] * sx + r.m[4] * sy + r.m[5] * sz
+		srz := r.m[6] * sx + r.m[7] * sy + r.m[8] * sz
+		return math.ldexp(srx, -64), math.ldexp(sry, -64), math.ldexp(srz, -64)
 	}
+	rx := rotate_row_safe(r.m[0], r.m[1], r.m[2], vx, vy, vz)!
+	ry := rotate_row_safe(r.m[3], r.m[4], r.m[5], vx, vy, vz)!
+	rz := rotate_row_safe(r.m[6], r.m[7], r.m[8], vx, vy, vz)!
 	return rx, ry, rz
 }
 

@@ -126,6 +126,9 @@ pub fn (b Bounds2) area() !units.Quantity {
 	if !math.is_finite(a) {
 		return errors.new_literal(err_overflow, .invalid_input, 'bounds2 area overflow')
 	}
+	if w > 0.0 && h > 0.0 && a == 0.0 {
+		return errors.new_literal(err_overflow, .invalid_input, 'bounds2 area underflow')
+	}
 	ms, es := math.frexp(b.u.scale())
 	area_scale := math.ldexp(ms * ms, es + es)
 	if !math.is_finite(area_scale) || area_scale <= 0.0 {
@@ -407,6 +410,9 @@ pub fn (b Bounds3) volume() !units.Quantity {
 	}
 	if !math.is_finite(v) {
 		return errors.new_literal(err_overflow, .invalid_input, 'bounds3 volume overflow')
+	}
+	if dx > 0.0 && dy > 0.0 && dz > 0.0 && v == 0.0 {
+		return errors.new_literal(err_overflow, .invalid_input, 'bounds3 volume underflow')
 	}
 	ms, es := math.frexp(b.u.scale())
 	vol_scale := math.ldexp(ms * ms * ms, es * 3)

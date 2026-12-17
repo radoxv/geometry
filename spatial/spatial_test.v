@@ -349,3 +349,85 @@ fn test_rotate_vec3_extreme_magnitude_overflow_safe() ! {
 	assert math.abs(ry) <= 1e294
 	assert math.abs(rz) <= 1e294
 }
+
+fn test_hardening_quaternion_extreme_scale_overflow_and_underflow() ! {
+	// 1. quaternion_normalize must not overflow norm on finite 1e308 components.
+	q_big := quaternion_normalize(1e308, 1e308, 1e308, 1e308)!
+	assert math.abs(q_big.w() - 0.5) < 1e-15
+	assert math.abs(q_big.x() - 0.5) < 1e-15
+	assert math.abs(q_big.y() - 0.5) < 1e-15
+	assert math.abs(q_big.z() - 0.5) < 1e-15
+	assert math.abs(q_big.norm() - 1.0) < 1e-15
+
+	// Subnormal / < 1e-300 norm must still fail closed with err_not_unit (including compensated boundary).
+	if _ := quaternion_normalize(1e-305, 0.0, 0.0, 0.0) {
+		assert false
+	} else {
+		expect_spatial_err(err, err_not_unit)
+	}
+	if _ := quaternion_normalize(math.nextafter(1e-300, 0.0), 1e-308, 0.0, 0.0) {
+		assert false
+	} else {
+		expect_spatial_err(err, err_not_unit)
+	}
+	q_min_ok := quaternion_normalize(1e-300, 0.0, 0.0, 0.0)!
+	assert q_min_ok.w() == 1.0
+	// Exact Shewchuk expansion boundary: w^2 + x^2 > (1e-300)^2 accepted, w^2 + x^2 < (1e-300)^2 rejected.
+	q_above := quaternion_normalize(7.071150000000001e-301, 7.070985622775654e-301, 0.0, 0.0)!
+	assert math.abs(q_above.norm() - 1.0) < 1e-15
+	if _ := quaternion_normalize(7.074e-301, 7.068134407324184e-301, 0.0, 0.0) {
+		assert false
+	} else {
+		expect_spatial_err(err, err_not_unit)
+	}
+
+	// 2. quaternion_from_axis_angle must normalize axis first so sin(half)/n cannot underflow to 0.
+	q_tiny := quaternion_from_axis_angle(1e200, 0.0, 0.0, 1e-130)!
+	assert math.abs(q_tiny.w() - 1.0) < 1e-15
+	assert math.abs(q_tiny.x() - 5e-131) < 1e-145
+	assert q_tiny.y() == 0.0 && q_tiny.z() == 0.0
+
+	// 3. quaternion_from_axis_angle must handle finite axes whose Euclidean norm exceeds f64_max.
+	q_huge := quaternion_from_axis_angle(1.5e308, 1.5e308, 0.0, math.pi * 0.5)!
+	q_ref := quaternion_from_axis_angle(1.0, 1.0, 0.0, math.pi * 0.5)!
+	assert q_huge.approx_equal(q_ref, 1e-15)!
+
+	// Near-zero axis (< 1e-300) must still fail closed with err_not_unit.
+	if _ := quaternion_from_axis_angle(1e-305, 0.0, 0.0, 1.0) {
+		assert false
+	} else {
+		expect_spatial_err(err, err_not_unit)
+	}
+
+	// 4. Tiny subnormal angles must not collapse to identity via unnecessary normalization scaling.
+	min_sub := math.ldexp(1.0, -1074)
+	q_sub := quaternion_from_axis_angle(1.0, 0.0, 0.0, 2.0 * min_sub)!
+	assert q_sub.w() == 1.0 && q_sub.x() == min_sub && q_sub.y() == 0.0 && q_sub.z() == 0.0
+	q_e308 := quaternion_from_axis_angle(1.0, 0.0, 0.0, 1e-308)!
+	assert q_e308.w() == 1.0 && q_e308.x() == 5e-309
+
+	// 5. Quaternion and matrix rotations must preserve mixed-magnitude and subnormal components identically.
+	qi := quaternion_identity()
+	ri := rotation_identity()
+	qmx, qmy, qmz := qi.rotate_vec3(1e308, 1e-30, min_sub)!
+	assert qmx == 1e308 && qmy == 1e-30 && qmz == min_sub
+	rmx, rmy, rmz := ri.rotate_vec3(1e308, 1e-30, min_sub)!
+	assert rmx == 1e308 && rmy == 1e-30 && rmz == min_sub
+
+	// Exact cyclic permutation q = (0.5, 0.5, 0.5, 0.5): (2^100, 1, 0) -> (0, 2^100, 1).
+	q_cyc := quaternion_normalize(0.5, 0.5, 0.5, 0.5)!
+	v_hi := math.ldexp(1.0, 100)
+	cx, cy, cz := q_cyc.rotate_vec3(v_hi, 1.0, 0.0)!
+	assert cx == 0.0 && cy == v_hi && cz == 1.0
+
+	// Subnormal Y component under X rotation pi/4 must agree with matrix rotation and avoid double-rounding.
+	q_x45 := quaternion_from_axis_angle(1.0, 0.0, 0.0, math.pi * 0.25)!
+	r_x45 := q_x45.to_rotation()!
+	sx_q, sy_q, sz_q := q_x45.rotate_vec3(math.ldexp(1.0, -1000), min_sub, 0.0)!
+	sx_r, sy_r, sz_r := r_x45.rotate_vec3(math.ldexp(1.0, -1000), min_sub, 0.0)!
+	assert sx_q == sx_r && sy_q == sy_r && sz_q == sz_r && sz_q == min_sub
+	// Mixed-exponent subnormal row: (2^-960, s, s) rotated by Rx(pi/4) has Z = round(sqrt(2)*s) = s (not 2s).
+	_, _, dz_q := q_x45.rotate_vec3(math.ldexp(1.0, -960), min_sub, min_sub)!
+	_, _, dz_r := r_x45.rotate_vec3(math.ldexp(1.0, -960), min_sub, min_sub)!
+	assert dz_q == min_sub && dz_r == min_sub
+}

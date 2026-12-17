@@ -86,11 +86,12 @@ pub fn new_polygon2(vertices []Point2) !Polygon2 {
 		next := verts[(i + 1) % n]
 		o := orient2d(prev, curr, next)!
 		if o == .collinear {
-			dx1 := curr.xv - prev.xv
-			dy1 := curr.yv - prev.yv
-			dx2 := next.xv - curr.xv
-			dy2 := next.yv - curr.yv
-			if dx1 * dx2 + dy1 * dy2 < 0.0 {
+			forward := if curr.xv != prev.xv {
+				(curr.xv > prev.xv) == (next.xv > curr.xv)
+			} else {
+				(curr.yv > prev.yv) == (next.yv > curr.yv)
+			}
+			if !forward {
 				return errors.new_literal(err_degenerate, .invalid_input, 'polygon2 has backtracking edge')
 			}
 		}
@@ -164,42 +165,252 @@ pub fn (p &Polygon2) bounds() !Bounds2 {
 	return p.bbox
 }
 
-// signed_area returns the origin-shifted error-free product-expanded Shoelace signed area (> 0 for CCW, < 0 for CW) in unit^2.
+fn exp512_grow_compressed(mut acc Exp512, val f64) {
+	if val == 0.0 {
+		return
+	}
+	if acc.len >= 48 {
+		mut c := Exp512{}
+		exp_compress(&acc, mut c)
+		acc = c
+	}
+	mut q := val
+	mut out := 0
+	for i := 0; i < acc.len; i++ {
+		s, err := two_sum(q, acc.e[i])
+		if err != 0.0 {
+			acc.e[out] = err
+			out++
+		}
+		q = s
+	}
+	if q != 0.0 {
+		acc.e[out] = q
+		out++
+	}
+	acc.len = out
+}
+
+fn scaled_two_prod(a f64, b f64, prod_sh int) (f64, f64, bool) {
+	if a == 0.0 || b == 0.0 {
+		return 0.0, 0.0, false
+	}
+	if prod_sh == 0 {
+		hi := a * b
+		if math.is_finite(hi) && math.abs(hi) >= 1e-290 {
+			lo := math.fma(a, b, -hi)
+			if math.is_finite(lo) {
+				return hi, lo, false
+			}
+		}
+	}
+	_, ea := math.frexp(a)
+	_, eb := math.frexp(b)
+	sa := math.ldexp(a, -ea)
+	sb := math.ldexp(b, -eb)
+	hi_u := sa * sb
+	lo_u := math.fma(sa, sb, -hi_u)
+	e := ea + eb + prod_sh
+	hi := math.ldexp(hi_u, e)
+	lo := math.ldexp(lo_u, e)
+	lost := math.ldexp(hi, -e) != hi_u || (lo_u != 0.0 && math.ldexp(lo, -e) != lo_u)
+	return hi, lo, lost
+}
+
+fn update_max_prod_exp(a f64, b f64, has_cur bool, cur_exp int) (bool, int) {
+	if a == 0.0 || b == 0.0 {
+		return has_cur, cur_exp
+	}
+	_, ea := math.frexp(a)
+	_, eb := math.frexp(b)
+	e := ea + eb
+	if !has_cur || e > cur_exp {
+		return true, e
+	}
+	return has_cur, cur_exp
+}
+
+fn accumulate_signed_area(p &Polygon2, x0 f64, y0 f64, pre_sh_x int, pre_sh_y int, prod_sh int) (f64, f64, bool) {
+	n := p.vertices.len
+	mut acc := Exp512{}
+	mut had_tiny := false
+	for i := 0; i < n; i++ {
+		j := if i + 1 == n { 0 } else { i + 1 }
+		vxi := if pre_sh_x != 0 { math.ldexp(p.vertices[i].xv, pre_sh_x) } else { p.vertices[i].xv }
+		vyi := if pre_sh_y != 0 { math.ldexp(p.vertices[i].yv, pre_sh_y) } else { p.vertices[i].yv }
+		vxj := if pre_sh_x != 0 { math.ldexp(p.vertices[j].xv, pre_sh_x) } else { p.vertices[j].xv }
+		vyj := if pre_sh_y != 0 { math.ldexp(p.vertices[j].yv, pre_sh_y) } else { p.vertices[j].yv }
+		xi_hi, xi_lo := two_diff(vxi, x0)
+		yi_hi, yi_lo := two_diff(vyi, y0)
+		xj_hi, xj_lo := two_diff(vxj, x0)
+		yj_hi, yj_lo := two_diff(vyj, y0)
+		p1_hi, p1_lo, u1 := scaled_two_prod(xi_hi, yj_hi, prod_sh)
+		p2_hi, p2_lo, u2 := scaled_two_prod(xj_hi, yi_hi, prod_sh)
+		if u1 || u2 {
+			had_tiny = true
+		}
+		exp512_grow_compressed(mut acc, p1_hi)
+		exp512_grow_compressed(mut acc, p1_lo)
+		exp512_grow_compressed(mut acc, -p2_hi)
+		exp512_grow_compressed(mut acc, -p2_lo)
+		if xi_lo != 0.0 || yi_lo != 0.0 || xj_lo != 0.0 || yj_lo != 0.0 {
+			c1_hi, c1_lo, uc1 := scaled_two_prod(xi_hi, yj_lo, prod_sh)
+			c2_hi, c2_lo, uc2 := scaled_two_prod(xi_lo, yj_hi, prod_sh)
+			c3_hi, c3_lo, uc3 := scaled_two_prod(xj_hi, yi_lo, prod_sh)
+			c4_hi, c4_lo, uc4 := scaled_two_prod(xj_lo, yi_hi, prod_sh)
+			q1_hi, q1_lo, uq1 := scaled_two_prod(xi_lo, yj_lo, prod_sh)
+			q2_hi, q2_lo, uq2 := scaled_two_prod(xj_lo, yi_lo, prod_sh)
+			if uc1 || uc2 || uc3 || uc4 || uq1 || uq2 {
+				had_tiny = true
+			}
+			exp512_grow_compressed(mut acc, c1_hi)
+			exp512_grow_compressed(mut acc, c1_lo)
+			exp512_grow_compressed(mut acc, c2_hi)
+			exp512_grow_compressed(mut acc, c2_lo)
+			exp512_grow_compressed(mut acc, -c3_hi)
+			exp512_grow_compressed(mut acc, -c3_lo)
+			exp512_grow_compressed(mut acc, -c4_hi)
+			exp512_grow_compressed(mut acc, -c4_lo)
+			exp512_grow_compressed(mut acc, q1_hi)
+			exp512_grow_compressed(mut acc, q1_lo)
+			exp512_grow_compressed(mut acc, -q2_hi)
+			exp512_grow_compressed(mut acc, -q2_lo)
+		}
+	}
+	mut final_exp := Exp512{}
+	exp_compress(&acc, mut final_exp)
+	mut raw_hi := 0.0
+	mut raw_lo := 0.0
+	if final_exp.len == 1 {
+		raw_hi = final_exp.e[0]
+	} else if final_exp.len >= 2 {
+		raw_hi, raw_lo = two_sum(final_exp.e[final_exp.len - 1], final_exp.e[final_exp.len - 2])
+		if raw_lo == 0.0 && final_exp.len >= 3 {
+			raw_lo = final_exp.e[final_exp.len - 3]
+		}
+	}
+	return raw_hi, raw_lo, had_tiny
+}
+
+// signed_area returns the origin-shifted exact Shewchuk-expansion Shoelace signed area (> 0 for CCW, < 0 for CW) in unit^2.
 pub fn (p &Polygon2) signed_area() !f64 {
 	if !p.is_valid() {
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized polygon')
 	}
-	x0 := p.vertices[0].xv
-	y0 := p.vertices[0].yv
-	mut acc := numeric.new_accumulator(.reject)!
 	n := p.vertices.len
+	// Choose canonical permutation- and winding-invariant anchor with minimal max(|x|, |y|)
+	// so extreme vertices do not induce artificial cancellation on cyclic permutations.
+	mut anchor_idx := 0
+	mut best_mag := math.max(math.abs(p.vertices[0].xv), math.abs(p.vertices[0].yv))
+	for i := 1; i < n; i++ {
+		mag := math.max(math.abs(p.vertices[i].xv), math.abs(p.vertices[i].yv))
+		if mag < best_mag || (mag == best_mag && point_less(p.vertices[i], p.vertices[anchor_idx])) {
+			best_mag = mag
+			anchor_idx = i
+		}
+	}
+	// Pre-scale an axis by 2^-2 only when raw coordinate subtraction v[i] - anchor actually overflows f64.
+	mut pre_sh_x := 0
+	mut pre_sh_y := 0
+	raw_x0 := p.vertices[anchor_idx].xv
+	raw_y0 := p.vertices[anchor_idx].yv
+	for i := 0; i < n; i++ {
+		if pre_sh_x == 0 && !math.is_finite(p.vertices[i].xv - raw_x0) {
+			pre_sh_x = -2
+		}
+		if pre_sh_y == 0 && !math.is_finite(p.vertices[i].yv - raw_y0) {
+			pre_sh_y = -2
+		}
+	}
+	x0 := if pre_sh_x != 0 { math.ldexp(raw_x0, pre_sh_x) } else { raw_x0 }
+	y0 := if pre_sh_y != 0 { math.ldexp(raw_y0, pre_sh_y) } else { raw_y0 }
+
+	// Pass 1: find the maximum exact product exponent across all edges without shifting factors into subnormals.
+	mut has_prod := false
+	mut max_prod_exp := 0
+	mut pre_tiny := false
+	min_norm := 2.2250738585072014e-308
+	if pre_sh_x != 0 {
+		for i := 0; i < n; i++ {
+			v := p.vertices[i].xv
+			if v != 0.0 && math.abs(math.ldexp(v, pre_sh_x)) < min_norm {
+				pre_tiny = true
+			}
+		}
+	}
+	if pre_sh_y != 0 {
+		for i := 0; i < n; i++ {
+			v := p.vertices[i].yv
+			if v != 0.0 && math.abs(math.ldexp(v, pre_sh_y)) < min_norm {
+				pre_tiny = true
+			}
+		}
+	}
 	for i := 0; i < n; i++ {
 		j := if i + 1 == n { 0 } else { i + 1 }
-		xi := p.vertices[i].xv - x0
-		yi := p.vertices[i].yv - y0
-		xj := p.vertices[j].xv - x0
-		yj := p.vertices[j].yv - y0
-		if !math.is_finite(xi) || !math.is_finite(yi) || !math.is_finite(xj)
-			|| !math.is_finite(yj) {
-			return errors.new_literal(err_overflow, .invalid_input, 'polygon2 signed_area overflow')
+		vxi := if pre_sh_x != 0 { math.ldexp(p.vertices[i].xv, pre_sh_x) } else { p.vertices[i].xv }
+		vyi := if pre_sh_y != 0 { math.ldexp(p.vertices[i].yv, pre_sh_y) } else { p.vertices[i].yv }
+		vxj := if pre_sh_x != 0 { math.ldexp(p.vertices[j].xv, pre_sh_x) } else { p.vertices[j].xv }
+		vyj := if pre_sh_y != 0 { math.ldexp(p.vertices[j].yv, pre_sh_y) } else { p.vertices[j].yv }
+		xi_hi, xi_lo := two_diff(vxi, x0)
+		yi_hi, yi_lo := two_diff(vyi, y0)
+		xj_hi, xj_lo := two_diff(vxj, x0)
+		yj_hi, yj_lo := two_diff(vyj, y0)
+		has_prod, max_prod_exp = update_max_prod_exp(xi_hi, yj_hi, has_prod, max_prod_exp)
+		has_prod, max_prod_exp = update_max_prod_exp(xj_hi, yi_hi, has_prod, max_prod_exp)
+		if xi_lo != 0.0 || yi_lo != 0.0 || xj_lo != 0.0 || yj_lo != 0.0 {
+			has_prod, max_prod_exp = update_max_prod_exp(xi_hi, yj_lo, has_prod, max_prod_exp)
+			has_prod, max_prod_exp = update_max_prod_exp(xi_lo, yj_hi, has_prod, max_prod_exp)
+			has_prod, max_prod_exp = update_max_prod_exp(xj_hi, yi_lo, has_prod, max_prod_exp)
+			has_prod, max_prod_exp = update_max_prod_exp(xj_lo, yi_hi, has_prod, max_prod_exp)
+			has_prod, max_prod_exp = update_max_prod_exp(xi_lo, yj_lo, has_prod, max_prod_exp)
+			has_prod, max_prod_exp = update_max_prod_exp(xj_lo, yi_lo, has_prod, max_prod_exp)
 		}
-		p1_hi := xi * yj
-		p1_lo := math.fma(xi, yj, -p1_hi)
-		p2_hi := xj * yi
-		p2_lo := math.fma(xj, yi, -p2_hi)
-		if !math.is_finite(p1_hi) || !math.is_finite(p1_lo) || !math.is_finite(p2_hi)
-			|| !math.is_finite(p2_lo) {
-			return errors.new_literal(err_overflow, .invalid_input, 'polygon2 signed_area overflow')
-		}
-		d_hi, d_lo := two_diff(p1_hi, p2_hi)
-		acc.add(d_hi)!
-		acc.add(d_lo)!
-		acc.add(p1_lo)!
-		acc.add(-p2_lo)!
 	}
-	s := 0.5 * acc.sum()!
+	if !has_prod {
+		return errors.new_literal(err_overflow, .invalid_input, 'polygon2 signed_area underflow')
+	}
+	// Keep scaled products in [-900, +900] exponent range; if the fast unscaled path detects
+	// genuine product precision loss while upward headroom remains, retry with full +900 headroom.
+	mut prod_sh := if max_prod_exp > 900 || max_prod_exp < -900 {
+		900 - max_prod_exp
+	} else {
+		0
+	}
+	mut raw_hi, mut raw_lo, mut prod_tiny := accumulate_signed_area(p, x0, y0, pre_sh_x, pre_sh_y,
+		prod_sh)
+	if prod_tiny && prod_sh == 0 && max_prod_exp < 900 {
+		prod_sh = 900 - max_prod_exp
+		raw_hi, raw_lo, prod_tiny = accumulate_signed_area(p, x0, y0, pre_sh_x, pre_sh_y, prod_sh)
+	}
+	had_tiny := pre_tiny || prod_tiny
+	if !math.is_finite(raw_hi) {
+		return errors.new_literal(err_overflow, .invalid_input, 'polygon2 signed_area overflow')
+	}
+	if had_tiny && math.abs(raw_hi) < 1e-290 {
+		return errors.new_literal(err_overflow, .invalid_input, 'polygon2 signed_area precision overflow')
+	}
+	final_sh := -prod_sh - pre_sh_x - pre_sh_y - 1
+	// Break exact halfway ties in the subnormal range (including the min_norm boundary)
+	// strictly by the sign of raw_lo, without nudging non-midpoint values.
+	mut s := math.ldexp(raw_hi, final_sh)
+	if math.is_finite(s) && math.abs(s) <= min_norm && raw_lo != 0.0 {
+		s_back := math.ldexp(s, -final_sh)
+		half_ulp_back := math.ldexp(1.0, -1075 - final_sh)
+		if math.abs(raw_hi - s_back) == half_ulp_back {
+			nudged := if raw_lo > 0.0 {
+				math.nextafter(raw_hi, math.inf(1))
+			} else {
+				math.nextafter(raw_hi, math.inf(-1))
+			}
+			s = math.ldexp(nudged, final_sh)
+		}
+	}
 	if !math.is_finite(s) {
 		return errors.new_literal(err_overflow, .invalid_input, 'polygon2 signed_area overflow')
+	}
+	if s == 0.0 {
+		return errors.new_literal(err_overflow, .invalid_input, 'polygon2 signed_area underflow')
 	}
 	return s
 }
@@ -207,7 +418,12 @@ pub fn (p &Polygon2) signed_area() !f64 {
 // area returns the non-negative area of p as a units.Quantity with Dimension{length: 2}.
 pub fn (p &Polygon2) area() !units.Quantity {
 	sa := p.signed_area()!
-	area_u := units.new_unit(area_dim, p.u.scale() * p.u.scale(), 0.0)!
+	ms, es := math.frexp(p.u.scale())
+	area_scale := math.ldexp(ms * ms, es + es)
+	if !math.is_finite(area_scale) || area_scale <= 0.0 {
+		return errors.new_literal(err_overflow, .invalid_input, 'polygon2 area unit scale overflow')
+	}
+	area_u := units.new_unit(area_dim, area_scale, 0.0)!
 	return units.new_quantity(math.abs(sa), area_u)
 }
 

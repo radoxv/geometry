@@ -1631,3 +1631,499 @@ fn test_geodesic_radius_review_regressions() {
 	}
 	assert c_idx_q3 == 1
 }
+
+fn test_hardening_utm_domain_and_bearing_sub_ulp() {
+	c84 := crs_wgs84_lon_lat()
+	utm33n := crs_utm(33, .north) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	utm33s := crs_utm(33, .south) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+
+	// 1. Out-of-domain UTM coordinates must fail closed with err_invalid_coords rather than
+	//    diverging in the 4th-order Kruger series or wrapping past the poles.
+	bad_e := new_geo_point(utm33n, 1e8, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	if _ := utm33n.transform(bad_e, c84) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_coords
+		errors.destroy_error(err)
+	}
+	bad_n := new_geo_point(utm33n, 500000.0, 20000000.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	if _ := utm33n.transform(bad_n, c84) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_coords
+		errors.destroy_error(err)
+	}
+	bad_s := new_geo_point(utm33s, 500000.0, -5000000.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	if _ := utm33s.transform(bad_s, c84) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_coords
+		errors.destroy_error(err)
+	}
+	// Just outside forward domain (|lat| >= 89.9 or |dlon| > 45) must also fail closed.
+	near_bad_utm := [
+		new_geo_point(utm33n, 500000.0, 9990000.0) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		},
+		new_geo_point(utm33n, 500000.0, 9986900.0) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		},
+		new_geo_point(utm33n, 6150000.0, 0.0) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		},
+	]!
+	for nb in near_bad_utm {
+		if _ := utm33n.transform(nb, c84) {
+			assert false
+		} else {
+			assert errors.code_of(err) == err_invalid_coords
+			errors.destroy_error(err)
+		}
+	}
+	// Extreme valid forward boundary (|lat| < 89.9, |dlon| <= 45) must round-trip within 1e-8 deg
+	// and every accepted inverse point must reproject back cleanly into the same UTM CRS.
+	valid_lats := [math.nextafter(-89.9, 0.0), -89.899, 0.0, 89.899, math.nextafter(89.9, 0.0)]!
+	valid_dlons := [-45.0, 0.0, 45.0]!
+	for lat in valid_lats {
+		for dlon in valid_dlons {
+			pt := new_geo_point(c84, 15.0 + dlon, lat) or {
+				errors.destroy_error(err)
+				assert false
+				return
+			}
+			utm_crs := if lat >= 0.0 { utm33n } else { utm33s }
+			fwd := c84.transform(pt, utm_crs) or {
+				errors.destroy_error(err)
+				assert false
+				return
+			}
+			inv := utm_crs.transform(fwd, c84) or {
+				errors.destroy_error(err)
+				assert false
+				return
+			}
+			assert math.abs(inv.c1() - lat) < 1e-8
+			assert math.abs(inv.c0() - (15.0 + dlon)) < 1e-8
+			reproj := c84.transform(inv, utm_crs) or {
+				errors.destroy_error(err)
+				assert false
+				return
+			}
+			assert math.abs(reproj.c0() - fwd.c0()) < 1e-4
+			assert math.abs(reproj.c1() - fwd.c1()) < 1e-4
+		}
+	}
+
+	// 2. Vincenty short-baseline accuracy: (0, 0) -> (1e-9 deg, 0) must not stop on stale iterate.
+	eq0 := new_geo_point(c84, 0.0, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	eq_tiny := new_geo_point(c84, 1e-9, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_tiny := geodesic_distance(eq0, eq_tiny, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	expected_tiny := wgs84_a * (1e-9 * deg_to_rad)
+	assert math.abs(d_tiny.value() - expected_tiny) < 1e-12
+
+	// 3. initial_bearing_rad must not collapse 1-ULP degree separations, +-180 seam separations,
+	//    minimum subnormal degree steps, or exact polar azimuths, and must never return -0.0.
+	p_a := new_geo_point(c84, 0.0, 29.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	p_b := new_geo_point(c84, 0.0, math.nextafter(29.0, 30.0)) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_ab := geodesic_distance(p_a, p_b, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_ab.value() > 0.0
+	brg_ell := initial_bearing_rad(p_a, p_b, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	brg_sph := initial_bearing_rad(p_a, p_b, .mean_sphere_haversine) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert brg_ell == 0.0 && brg_sph == 0.0
+	brg_south := initial_bearing_rad(p_b, p_a, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert math.abs(brg_south - math.pi) < 1e-12
+
+	// Seam-adjacent pair across +-180 degrees: (-180, 0) -> (nextafter(180, 0), 0) goes due West (3*pi/2).
+	s_w := new_geo_point(c84, -180.0, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	s_e := new_geo_point(c84, math.nextafter(180.0, 0.0), 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	brg_seam_w := initial_bearing_rad(s_w, s_e, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert math.abs(brg_seam_w - 1.5 * math.pi) < 1e-12
+	brg_seam_e := initial_bearing_rad(s_e, s_w, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert math.abs(brg_seam_e - 0.5 * math.pi) < 1e-12
+	// Seam due-North pair (-180, 10) -> (180, 20) must return +0.0 (not -0.0).
+	sm_n1 := new_geo_point(c84, -180.0, 10.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	sm_n2 := new_geo_point(c84, 180.0, 20.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	brg_sm_ell := initial_bearing_rad(sm_n1, sm_n2, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	brg_sm_sph := initial_bearing_rad(sm_n1, sm_n2, .mean_sphere_haversine) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert brg_sm_ell == 0.0 && !math.signbit(brg_sm_ell)
+	assert brg_sm_sph == 0.0 && !math.signbit(brg_sm_sph)
+
+	// Minimum positive subnormal degree separation (2^-1074 deg): non-zero distance & exact East bearing at all latitudes.
+	min_deg := math.ldexp(1.0, -1074)
+	sub_e := new_geo_point(c84, min_deg, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_sub_ell := geodesic_distance(eq0, sub_e, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	d_sub_sph := geodesic_distance(eq0, sub_e, .mean_sphere_haversine) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_sub_ell.value() > 0.0 && d_sub_sph.value() > 0.0
+	lat75_a := new_geo_point(c84, 0.0, 75.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	lat75_b := new_geo_point(c84, min_deg, 75.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	brg_sub_ell := initial_bearing_rad(lat75_a, lat75_b, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	brg_sub_sph := initial_bearing_rad(lat75_a, lat75_b, .mean_sphere_haversine) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert math.abs(brg_sub_ell - 0.5 * math.pi) < 1e-15
+	assert math.abs(brg_sub_sph - 0.5 * math.pi) < 1e-15
+	// Bearing continuity across 1e-11 deg and 1e-8 deg cutovers at (10, 45) using exact dyadic steps.
+	mid_a := new_geo_point(c84, 10.0, 45.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	step_lo := math.ldexp(1.0, -37)
+	step_hi := math.ldexp(1.0, -36)
+	mid_lo := new_geo_point(c84, 10.0 + step_lo, 45.0 + step_lo) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	mid_hi := new_geo_point(c84, 10.0 + step_hi, 45.0 + step_hi) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	b_lo := initial_bearing_rad(mid_a, mid_lo, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	b_hi := initial_bearing_rad(mid_a, mid_hi, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert math.abs(b_hi - b_lo) < 1e-11
+	cut_lo := math.ldexp(1.0, -27)
+	cut_hi := math.ldexp(1.0, -26)
+	mid_c_lo := new_geo_point(c84, 10.0 + cut_lo, 45.0 + cut_lo) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	mid_c_hi := new_geo_point(c84, 10.0 + cut_hi, 45.0 + cut_hi) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	bc_lo := initial_bearing_rad(mid_a, mid_c_lo, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	bc_hi := initial_bearing_rad(mid_a, mid_c_hi, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert math.abs(bc_hi - bc_lo) < 1e-6
+	// Near-pole ellipsoidal bearing continuity at 89.9 deg across 1e-11 deg cutover (cancellation-free du).
+	np89 := new_geo_point(c84, 0.0, 89.9) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	lat_np89_b := math.nextafter(89.9, 0.0)
+	np89_b0 := new_geo_point(c84, math.nextafter(1e-11, 0.0), lat_np89_b) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	np89_b1 := new_geo_point(c84, 1e-11, lat_np89_b) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	b_np0 := initial_bearing_rad(np89, np89_b0, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	b_np1 := initial_bearing_rad(np89, np89_b1, .wgs84_ellipsoid) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert math.abs(b_np1 - b_np0) < 1e-9
+	// Near-pole 90-deg longitude boundary using colatitude-accurate sin/cos (u = 2^-46 deg):
+	// A=(0, 90-2u) -> B=(90, 90-u) and B'=(90+u, 90-u) must both match atan2(1, 2) without a 1.2-deg jump.
+	u46 := math.ldexp(1.0, -46)
+	pa_90 := new_geo_point(c84, 0.0, 90.0 - 2.0 * u46) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	pb_90 := new_geo_point(c84, 90.0, 90.0 - u46) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	pb_90p := new_geo_point(c84, 90.0 + u46, 90.0 - u46) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	ref_polar := math.atan2(1.0, 2.0)
+	polar_models := [GeodesicModel.wgs84_ellipsoid, GeodesicModel.mean_sphere_haversine]!
+	for mdl in polar_models {
+		b_at90 := initial_bearing_rad(pa_90, pb_90, mdl) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		b_past90 := initial_bearing_rad(pa_90, pb_90p, mdl) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		assert math.abs(b_at90 - ref_polar) < 1e-12
+		assert math.abs(b_past90 - ref_polar) < 1e-12
+		assert math.abs(b_past90 - b_at90) < 1e-12
+	}
+	// Opposite-hemisphere near-pole pair across 45-deg longitude cutover: A=(0, 90-u) -> B=(45, -90+u) vs B'.
+	pa_opp := new_geo_point(c84, 0.0, 90.0 - u46) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	pb_opp45 := new_geo_point(c84, 45.0, -90.0 + u46) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	pb_opp45p := new_geo_point(c84, math.nextafter(45.0, 90.0), -90.0 + u46) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	ref_opp := 157.5 * deg_to_rad
+	for mdl in polar_models {
+		b_o1 := initial_bearing_rad(pa_opp, pb_opp45, mdl) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		b_o2 := initial_bearing_rad(pa_opp, pb_opp45p, mdl) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		assert math.abs(b_o1 - ref_opp) < 1e-9
+		assert math.abs(b_o2 - ref_opp) < 1e-9
+		assert math.abs(b_o2 - b_o1) < 1e-12
+	}
+	// Near-pole tiny-distance continuity across 1e-11 deg at lat = 90 - 2^-46 deg.
+	p_np_d0 := new_geo_point(c84, math.nextafter(1e-11, 0.0), 90.0 - u46) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	p_np_d1 := new_geo_point(c84, 1e-11, 90.0 - u46) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	for mdl in polar_models {
+		d_lo := geodesic_distance(pa_opp, p_np_d0, mdl) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		d_hi := geodesic_distance(pa_opp, p_np_d1, mdl) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		assert d_hi.value() >= d_lo.value() && (d_hi.value() - d_lo.value()) / d_hi.value() < 1e-9
+	}
+
+	// Exact polar azimuths (eliminating cos(pi/2) residual corruption and tangent-plane midpoint bias).
+	np := new_geo_point(c84, 0.0, 90.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	near_np_90 := new_geo_point(c84, 90.0, math.nextafter(90.0, 0.0)) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	near_np_tiny := new_geo_point(c84, 1e-12, 90.0 - 1e-12) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	sp := new_geo_point(c84, 0.0, -90.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	near_sp_90 := new_geo_point(c84, 90.0, math.nextafter(-90.0, 0.0)) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	models := [GeodesicModel.wgs84_ellipsoid, GeodesicModel.mean_sphere_haversine]!
+	for mdl in models {
+		b_np_90 := initial_bearing_rad(np, near_np_90, mdl) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		assert math.abs(b_np_90 - 0.5 * math.pi) < 1e-15
+		b_to_np := initial_bearing_rad(near_np_90, np, mdl) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		assert b_to_np == 0.0 && !math.signbit(b_to_np)
+		b_np_tiny := initial_bearing_rad(np, near_np_tiny, mdl) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		assert math.abs(b_np_tiny - (math.pi - 1e-12 * deg_to_rad)) < 1e-15
+		b_sp_90 := initial_bearing_rad(sp, near_sp_90, mdl) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		assert math.abs(b_sp_90 - 0.5 * math.pi) < 1e-15
+		b_to_sp := initial_bearing_rad(near_sp_90, sp, mdl) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		assert math.abs(b_to_sp - math.pi) < 1e-15
+	}
+
+	// Exact coincident seam (-180, 0) and (+180, 0) must still fail closed.
+	s_pos := new_geo_point(c84, 180.0, 0.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	if _ := initial_bearing_rad(s_w, s_pos, .wgs84_ellipsoid) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_coords
+		errors.destroy_error(err)
+	}
+}
