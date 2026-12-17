@@ -660,6 +660,15 @@ fn polygon_edges_adjacent(i int, j int, n int) bool {
 // Compare non-vertical active segment s against query point (qx, qy) at sweep x = qx.
 // Returns -1 if s is below q, 0 if q lies on s, +1 if s is above q.
 fn sh_cmp_seg_point(s SweepSeg, qx f64, qy f64) !int {
+	if s.ay == s.by {
+		return if s.ay < qy {
+			-1
+		} else if s.ay > qy {
+			1
+		} else {
+			0
+		}
+	}
 	// s.ax < s.bx: orient(a, b, q) > 0 means q is above s (so s is below q -> -1).
 	o := sweep_orient_raw(s.ax, s.ay, s.bx, s.by, qx, qy)!
 	if o > 0 {
@@ -1214,6 +1223,21 @@ fn make_crossing_event(segs []SweepSeg, i int, j int) !BoEvent {
 	}
 }
 
+fn sweep_scale_exact(v f64, shift int) !f64 {
+	if v == 0.0 || shift == 0 {
+		return v
+	}
+	s := math.ldexp(v, shift)
+	if !math.is_finite(s) {
+		return errors.new_literal(err_overflow, .invalid_input, 'predicate coordinate scaling overflow')
+	}
+	// Upward scaling (shift > 0) is always bit-exact when finite; downward scaling must stay normal.
+	if shift < 0 && math.abs(s) < 2.2250738585072014e-308 {
+		return errors.new_literal(err_overflow, .invalid_input, 'predicate coordinate scaling underflow')
+	}
+	return s
+}
+
 // Exact sign of (X_ev - qx) and (Y_ev - qy) for a crossing event ev vs exact f64 coordinate q.
 // Uses common power-of-2 coordinate normalization and compressed Shewchuk expansions.
 fn bo_exact_cmp_crossing_coord(segs []SweepSeg, ev BoEvent, q f64, is_y bool) !int {
@@ -1229,6 +1253,15 @@ fn bo_exact_cmp_crossing_coord(segs []SweepSeg, ev BoEvent, q f64, is_y bool) !i
 				0
 			}
 		}
+		if sb.ay == sb.by {
+			return if sb.ay < q {
+				-1
+			} else if sb.ay > q {
+				1
+			} else {
+				0
+			}
+		}
 		// Y - q = ((sb.ay - q)*(sb.bx - sb.ax) + (sa.ax - sb.ax)*(sb.by - sb.ay)) / (sb.bx - sb.ax)
 		// Denominator sb.bx - sb.ax > 0. Scale X and Y axes independently (homogeneous in X and Y).
 		mx := math.max(math.abs(sa.ax), math.max(math.abs(sb.ax), math.abs(sb.bx)))
@@ -1237,21 +1270,21 @@ fn bo_exact_cmp_crossing_coord(segs []SweepSeg, ev BoEvent, q f64, is_y bool) !i
 			return 0
 		}
 		mut sh_x := 0
-		if mx > 1e140 || (mx > 0.0 && mx < 1e-140) {
+		if mx > 1e140 || (mx > 0.0 && mx < 1.0) {
 			_, ex := math.frexp(mx)
 			sh_x = -ex
 		}
 		mut sh_y := 0
-		if my > 1e140 || (my > 0.0 && my < 1e-140) {
+		if my > 1e140 || (my > 0.0 && my < 1.0) {
 			_, ey := math.frexp(my)
 			sh_y = -ey
 		}
-		sax := if sh_x != 0 { scale_coord(sa.ax, sh_x)! } else { sa.ax }
-		scx := if sh_x != 0 { scale_coord(sb.ax, sh_x)! } else { sb.ax }
-		sdx := if sh_x != 0 { scale_coord(sb.bx, sh_x)! } else { sb.bx }
-		sq := if sh_y != 0 { scale_coord(q, sh_y)! } else { q }
-		scy := if sh_y != 0 { scale_coord(sb.ay, sh_y)! } else { sb.ay }
-		sdy := if sh_y != 0 { scale_coord(sb.by, sh_y)! } else { sb.by }
+		sax := sweep_scale_exact(sa.ax, sh_x)!
+		scx := sweep_scale_exact(sb.ax, sh_x)!
+		sdx := sweep_scale_exact(sb.bx, sh_x)!
+		sq := sweep_scale_exact(q, sh_y)!
+		scy := sweep_scale_exact(sb.ay, sh_y)!
+		sdy := sweep_scale_exact(sb.by, sh_y)!
 		mut cy_q := Exp512{}
 		mut dx := Exp512{}
 		mut ax_cx := Exp512{}
@@ -1275,19 +1308,19 @@ fn bo_exact_cmp_crossing_coord(segs []SweepSeg, ev BoEvent, q f64, is_y bool) !i
 		math.max(math.abs(sa.bx), math.abs(sa.by))), math.max(math.max(math.abs(sb.ax),
 		math.abs(sb.ay)), math.max(math.abs(sb.bx), math.abs(sb.by)))))
 	mut sh := 0
-	if m > 1e80 || (m > 0.0 && m < 1e-80) {
+	if m > 1e80 || (m > 0.0 && m < 1.0) {
 		_, e := math.frexp(m)
 		sh = -e
 	}
-	sax := if sh != 0 { scale_coord(sa.ax, sh)! } else { sa.ax }
-	say := if sh != 0 { scale_coord(sa.ay, sh)! } else { sa.ay }
-	sbx := if sh != 0 { scale_coord(sa.bx, sh)! } else { sa.bx }
-	sby := if sh != 0 { scale_coord(sa.by, sh)! } else { sa.by }
-	scx := if sh != 0 { scale_coord(sb.ax, sh)! } else { sb.ax }
-	scy := if sh != 0 { scale_coord(sb.ay, sh)! } else { sb.ay }
-	sdx := if sh != 0 { scale_coord(sb.bx, sh)! } else { sb.bx }
-	sdy := if sh != 0 { scale_coord(sb.by, sh)! } else { sb.by }
-	sq := if sh != 0 { scale_coord(q, sh)! } else { q }
+	sax := sweep_scale_exact(sa.ax, sh)!
+	say := sweep_scale_exact(sa.ay, sh)!
+	sbx := sweep_scale_exact(sa.bx, sh)!
+	sby := sweep_scale_exact(sa.by, sh)!
+	scx := sweep_scale_exact(sb.ax, sh)!
+	scy := sweep_scale_exact(sb.ay, sh)!
+	sdx := sweep_scale_exact(sb.bx, sh)!
+	sdy := sweep_scale_exact(sb.by, sh)!
+	sq := sweep_scale_exact(q, sh)!
 
 	mut d_exp := Exp512{}
 	mut n_exp := Exp512{}
@@ -1318,19 +1351,27 @@ fn bo_crossing_rational_shifted(segs []SweepSeg, ev BoEvent, origin_ref f64, sh 
 	sb := segs[ev.s2]
 	if sa.is_vert {
 		if !is_y {
-			sax := if sh != 0 { scale_coord(sa.ax, sh)! } else { sa.ax }
-			sr := if sh != 0 { scale_coord(origin_ref, sh)! } else { origin_ref }
+			sax := sweep_scale_exact(sa.ax, sh)!
+			sr := sweep_scale_exact(origin_ref, sh)!
 			exp_from_diff(sax, sr, mut num)!
 			den.len = 0
 			exp_push(mut den, 1.0)!
 			return
 		}
-		sax := if sh != 0 { scale_coord(sa.ax, sh)! } else { sa.ax }
-		scx := if sh != 0 { scale_coord(sb.ax, sh)! } else { sb.ax }
-		scy := if sh != 0 { scale_coord(sb.ay, sh)! } else { sb.ay }
-		sdx := if sh != 0 { scale_coord(sb.bx, sh)! } else { sb.bx }
-		sdy := if sh != 0 { scale_coord(sb.by, sh)! } else { sb.by }
-		sr := if sh != 0 { scale_coord(origin_ref, sh)! } else { origin_ref }
+		if sb.ay == sb.by {
+			scy := sweep_scale_exact(sb.ay, sh)!
+			sr := sweep_scale_exact(origin_ref, sh)!
+			exp_from_diff(scy, sr, mut num)!
+			den.len = 0
+			exp_push(mut den, 1.0)!
+			return
+		}
+		sax := sweep_scale_exact(sa.ax, sh)!
+		scx := sweep_scale_exact(sb.ax, sh)!
+		scy := sweep_scale_exact(sb.ay, sh)!
+		sdx := sweep_scale_exact(sb.bx, sh)!
+		sdy := sweep_scale_exact(sb.by, sh)!
+		sr := sweep_scale_exact(origin_ref, sh)!
 		exp_from_diff(sdx, scx, mut den)!
 		mut cy_r := Exp512{}
 		mut ax_cx := Exp512{}
@@ -1345,15 +1386,15 @@ fn bo_crossing_rational_shifted(segs []SweepSeg, ev BoEvent, origin_ref f64, sh 
 		exp_sum_compressed(&t1, &t2, mut num)!
 		return
 	}
-	sax := if sh != 0 { scale_coord(sa.ax, sh)! } else { sa.ax }
-	say := if sh != 0 { scale_coord(sa.ay, sh)! } else { sa.ay }
-	sbx := if sh != 0 { scale_coord(sa.bx, sh)! } else { sa.bx }
-	sby := if sh != 0 { scale_coord(sa.by, sh)! } else { sa.by }
-	scx := if sh != 0 { scale_coord(sb.ax, sh)! } else { sb.ax }
-	scy := if sh != 0 { scale_coord(sb.ay, sh)! } else { sb.ay }
-	sdx := if sh != 0 { scale_coord(sb.bx, sh)! } else { sb.bx }
-	sdy := if sh != 0 { scale_coord(sb.by, sh)! } else { sb.by }
-	sr := if sh != 0 { scale_coord(origin_ref, sh)! } else { origin_ref }
+	sax := sweep_scale_exact(sa.ax, sh)!
+	say := sweep_scale_exact(sa.ay, sh)!
+	sbx := sweep_scale_exact(sa.bx, sh)!
+	sby := sweep_scale_exact(sa.by, sh)!
+	scx := sweep_scale_exact(sb.ax, sh)!
+	scy := sweep_scale_exact(sb.ay, sh)!
+	sdx := sweep_scale_exact(sb.bx, sh)!
+	sdy := sweep_scale_exact(sb.by, sh)!
+	sr := sweep_scale_exact(origin_ref, sh)!
 	mut n_exp := Exp512{}
 	exp_vec_cross(sax, say, sbx, sby, scx, scy, sdx, sdy, mut den)!
 	exp_vec_cross(sax, say, scx, scy, scx, scy, sdx, sdy, mut n_exp)!
@@ -1381,6 +1422,15 @@ fn bo_exact_cmp_crossings_axis(segs []SweepSeg, e1 BoEvent, e2 BoEvent, is_y boo
 	sb1 := segs[e1.s2]
 	sa2 := segs[e2.s1]
 	sb2 := segs[e2.s2]
+	if !is_y && sa1.is_vert && sa2.is_vert {
+		return if sa1.ax < sa2.ax {
+			-1
+		} else if sa1.ax > sa2.ax {
+			1
+		} else {
+			0
+		}
+	}
 	m1 := math.max(math.max(math.max(math.abs(sa1.ax), math.abs(sa1.ay)),
 		math.max(math.abs(sa1.bx), math.abs(sa1.by))), math.max(math.max(math.abs(sb1.ax),
 		math.abs(sb1.ay)), math.max(math.abs(sb1.bx), math.abs(sb1.by))))
@@ -1389,7 +1439,7 @@ fn bo_exact_cmp_crossings_axis(segs []SweepSeg, e1 BoEvent, e2 BoEvent, is_y boo
 		math.abs(sb2.ay)), math.max(math.abs(sb2.bx), math.abs(sb2.by))))
 	m := math.max(m1, m2)
 	mut sh := 0
-	if m > 1e50 || (m > 0.0 && m < 1e-50) {
+	if m > 1e50 || (m > 0.0 && m < 1.0) {
 		_, e := math.frexp(m)
 		sh = -e
 	}
@@ -1540,6 +1590,9 @@ fn bo_cmp_seg_at_event(segs []SweepSeg, seg_id int, ev BoEvent) !int {
 	// Sign of (f - e) x (E - e) = C1 * D + C2 * N_t (positive => E above s => return -1)
 	sa := segs[ev.s1]
 	sb := segs[ev.s2]
+	if sa.is_vert && sb.ay == sb.by {
+		return sh_cmp_seg_point(s, sa.ax, sb.ay)
+	}
 	m1 := math.max(math.max(math.abs(s.ax), math.abs(s.ay)), math.max(math.abs(s.bx),
 		math.abs(s.by)))
 	m2 := math.max(math.max(math.max(math.abs(sa.ax), math.abs(sa.ay)),
@@ -1547,22 +1600,22 @@ fn bo_cmp_seg_at_event(segs []SweepSeg, seg_id int, ev BoEvent) !int {
 		math.abs(sb.ay)), math.max(math.abs(sb.bx), math.abs(sb.by))))
 	m := math.max(m1, m2)
 	mut sh := 0
-	if m > 1e65 || (m > 0.0 && m < 1e-65) {
+	if m > 1e65 || (m > 0.0 && m < 1.0) {
 		_, e := math.frexp(m)
 		sh = -e
 	}
-	ex := if sh != 0 { scale_coord(s.ax, sh)! } else { s.ax }
-	ey := if sh != 0 { scale_coord(s.ay, sh)! } else { s.ay }
-	fx := if sh != 0 { scale_coord(s.bx, sh)! } else { s.bx }
-	fy := if sh != 0 { scale_coord(s.by, sh)! } else { s.by }
-	sax := if sh != 0 { scale_coord(sa.ax, sh)! } else { sa.ax }
-	say := if sh != 0 { scale_coord(sa.ay, sh)! } else { sa.ay }
-	sbx := if sh != 0 { scale_coord(sa.bx, sh)! } else { sa.bx }
-	sby := if sh != 0 { scale_coord(sa.by, sh)! } else { sa.by }
-	scx := if sh != 0 { scale_coord(sb.ax, sh)! } else { sb.ax }
-	scy := if sh != 0 { scale_coord(sb.ay, sh)! } else { sb.ay }
-	sdx := if sh != 0 { scale_coord(sb.bx, sh)! } else { sb.bx }
-	sdy := if sh != 0 { scale_coord(sb.by, sh)! } else { sb.by }
+	ex := sweep_scale_exact(s.ax, sh)!
+	ey := sweep_scale_exact(s.ay, sh)!
+	fx := sweep_scale_exact(s.bx, sh)!
+	fy := sweep_scale_exact(s.by, sh)!
+	sax := sweep_scale_exact(sa.ax, sh)!
+	say := sweep_scale_exact(sa.ay, sh)!
+	sbx := sweep_scale_exact(sa.bx, sh)!
+	sby := sweep_scale_exact(sa.by, sh)!
+	scx := sweep_scale_exact(sb.ax, sh)!
+	scy := sweep_scale_exact(sb.ay, sh)!
+	sdx := sweep_scale_exact(sb.bx, sh)!
+	sdy := sweep_scale_exact(sb.by, sh)!
 
 	if sa.is_vert {
 		// D' * ((f - e) x (E - e)) = (fx - ex)*((scy - ey)*(sdx - scx) + (sax - scx)*(sdy - scy)) - (fy - ey)*(sax - ex)*(sdx - scx)

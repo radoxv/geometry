@@ -576,28 +576,13 @@ pub fn orient2d(a Point2, b Point2, c Point2) !Orientation {
 	return .collinear
 }
 
-// incircle computes the exact Shewchuk adaptive position of d relative to circumcircle(a, b, c)
-// with 0 heap allocations. Permutation-invariant in (a, b, c); rejects collinear (a, b, c) with
-// err_degenerate and unrepresentable exponent spans with err_overflow.
-pub fn incircle(a Point2, b Point2, c Point2, d Point2) !CircleRelation {
-	if !a.is_valid() || !b.is_valid() || !c.is_valid() || !d.is_valid() {
-		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized point2')
-	}
-	validate_same_length_unit(a.u, b.u)!
-	validate_same_length_unit(a.u, c.u)!
-	validate_same_length_unit(a.u, d.u)!
-	tri := orient2d(a, b, c)!
-	if tri == .collinear {
-		return errors.new_literal(err_degenerate, .invalid_input, 'incircle reference triangle is collinear')
-	}
-
-	// Stage-A adaptive floating-point filter
-	adx_f := a.xv - d.xv
-	ady_f := a.yv - d.yv
-	bdx_f := b.xv - d.xv
-	bdy_f := b.yv - d.yv
-	cdx_f := c.xv - d.xv
-	cdy_f := c.yv - d.yv
+fn incircle_stage_a(ax f64, ay f64, bx f64, by f64, cx f64, cy f64, dx f64, dy f64, tri Orientation) CircleRelation {
+	adx_f := ax - dx
+	ady_f := ay - dy
+	bdx_f := bx - dx
+	bdy_f := by - dy
+	cdx_f := cx - dx
+	cdy_f := cy - dy
 	if math.is_finite(adx_f) && math.is_finite(ady_f) && math.is_finite(bdx_f)
 		&& math.is_finite(bdy_f) && math.is_finite(cdx_f) && math.is_finite(cdy_f) {
 		bdxcdy := bdx_f * cdy_f
@@ -616,19 +601,47 @@ pub fn incircle(a Point2, b Point2, c Point2, d Point2) !CircleRelation {
 		permanent := (math.abs(bdxcdy) + math.abs(cdxbdy)) * alift_f +
 			(math.abs(cdxady) + math.abs(adxcdy)) * blift_f +
 			(math.abs(adxbdy) + math.abs(bdxady)) * cdlift_f
+		min_p := 1e-290
 		if math.is_finite(det_f) && math.is_finite(permanent) && permanent > 0.0 {
-			min_p := 1e-290
 			if (bdxcdy == 0.0 || math.abs(bdxcdy) > min_p)
 				&& (cdxbdy == 0.0 || math.abs(cdxbdy) > min_p)
 				&& (cdxady == 0.0 || math.abs(cdxady) > min_p)
 				&& (adxcdy == 0.0 || math.abs(adxcdy) > min_p)
 				&& (adxbdy == 0.0 || math.abs(adxbdy) > min_p)
 				&& (bdxady == 0.0 || math.abs(bdxady) > min_p)
-				&& (alift_f == 0.0 || alift_f > min_p) && (blift_f == 0.0 || blift_f > min_p)
+				&& (alift_f == 0.0 || alift_f > min_p)
+				&& (blift_f == 0.0 || blift_f > min_p)
 				&& (cdlift_f == 0.0 || cdlift_f > min_p) {
-				// Shewchuk iccerrboundA = (10 + 96*eps)*eps
-				errbound := 1.1102230246251565e-15 * permanent
-				if det_f > errbound || det_f < -errbound {
+				// Shewchuk iccerrboundA widened to (10 + 128*eps)*eps plus:
+				// - exact per-term allowances ONLY for nonzero operands whose product/lift underflowed to 0,
+				// - constant subnormal floor 2^-1068 (>= 32 * 3 * 2^-1075) bounding final t1_f..t3_f subnormal rounding.
+				mut uf_bound := math.ldexp(1.0, -1068)
+				if (bdxcdy == 0.0 && bdx_f != 0.0 && cdy_f != 0.0)
+					|| (cdxbdy == 0.0 && cdx_f != 0.0 && bdy_f != 0.0) {
+					uf_bound += math.ldexp(alift_f, -1072)
+				}
+				if (cdxady == 0.0 && cdx_f != 0.0 && ady_f != 0.0)
+					|| (adxcdy == 0.0 && adx_f != 0.0 && cdy_f != 0.0) {
+					uf_bound += math.ldexp(blift_f, -1072)
+				}
+				if (adxbdy == 0.0 && adx_f != 0.0 && bdy_f != 0.0)
+					|| (bdxady == 0.0 && bdx_f != 0.0 && ady_f != 0.0) {
+					uf_bound += math.ldexp(cdlift_f, -1072)
+				}
+				if alift_f == 0.0 && (adx_f != 0.0 || ady_f != 0.0) {
+					uf_bound += math.ldexp(math.abs(bdxcdy), -1072) +
+						math.ldexp(math.abs(cdxbdy), -1072)
+				}
+				if blift_f == 0.0 && (bdx_f != 0.0 || bdy_f != 0.0) {
+					uf_bound += math.ldexp(math.abs(cdxady), -1072) +
+						math.ldexp(math.abs(adxcdy), -1072)
+				}
+				if cdlift_f == 0.0 && (cdx_f != 0.0 || cdy_f != 0.0) {
+					uf_bound += math.ldexp(math.abs(adxbdy), -1072) +
+						math.ldexp(math.abs(bdxady), -1072)
+				}
+				errbound := 1.1102230246251581e-15 * permanent + uf_bound
+				if math.is_finite(errbound) && (det_f > errbound || det_f < -errbound) {
 					mut s_f := if det_f > 0.0 { 1 } else { -1 }
 					if tri == .clockwise {
 						s_f = -s_f
@@ -638,11 +651,63 @@ pub fn incircle(a Point2, b Point2, c Point2, d Point2) !CircleRelation {
 			}
 		}
 	}
+	return .unset
+}
+
+// incircle computes the exact Shewchuk adaptive position of d relative to circumcircle(a, b, c)
+// with 0 heap allocations. Permutation-invariant in (a, b, c); rejects collinear (a, b, c) with
+// err_degenerate and unrepresentable exponent spans with err_overflow.
+pub fn incircle(a Point2, b Point2, c Point2, d Point2) !CircleRelation {
+	if !a.is_valid() || !b.is_valid() || !c.is_valid() || !d.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized point2')
+	}
+	validate_same_length_unit(a.u, b.u)!
+	validate_same_length_unit(a.u, c.u)!
+	validate_same_length_unit(a.u, d.u)!
+	tri := orient2d(a, b, c)!
+	if tri == .collinear {
+		return errors.new_literal(err_degenerate, .invalid_input, 'incircle reference triangle is collinear')
+	}
+
+	// Stage-A adaptive floating-point filter
+	r0 := incircle_stage_a(a.xv, a.yv, b.xv, b.yv, c.xv, c.yv, d.xv, d.yv, tri)
+	if r0 != .unset {
+		return r0
+	}
 
 	m1 := math.max(math.max(math.abs(a.xv), math.abs(a.yv)), math.max(math.abs(b.xv), math.abs(b.yv)))
 	m2 := math.max(math.max(math.abs(c.xv), math.abs(c.yv)), math.max(math.abs(d.xv), math.abs(d.yv)))
 	m := math.max(m1, m2)
 	_, exp := math.frexp(m)
+	// Safe bit-exact upward power-of-2 Stage-A retry bounded by lift-exponent headroom (exp + up_sh <= 510),
+	// with a smaller fallback shift if degree-4 products overflow, before falling back to normalized Exp512.
+	if exp < 510 {
+		headroom := 510 - exp
+		up_primary := if exp < 240 { 240 - exp } else { headroom }
+		up_secondary := if headroom > 16 { headroom / 2 } else { 0 }
+		retry_shifts := [up_primary, up_secondary]!
+		for up_sh in retry_shifts {
+			if up_sh <= 0 {
+				continue
+			}
+			ua_x := math.ldexp(a.xv, up_sh)
+			ua_y := math.ldexp(a.yv, up_sh)
+			ub_x := math.ldexp(b.xv, up_sh)
+			ub_y := math.ldexp(b.yv, up_sh)
+			uc_x := math.ldexp(c.xv, up_sh)
+			uc_y := math.ldexp(c.yv, up_sh)
+			ud_x := math.ldexp(d.xv, up_sh)
+			ud_y := math.ldexp(d.yv, up_sh)
+			if math.is_finite(ua_x) && math.is_finite(ua_y) && math.is_finite(ub_x)
+				&& math.is_finite(ub_y) && math.is_finite(uc_x) && math.is_finite(uc_y)
+				&& math.is_finite(ud_x) && math.is_finite(ud_y) {
+				r1 := incircle_stage_a(ua_x, ua_y, ub_x, ub_y, uc_x, uc_y, ud_x, ud_y, tri)
+				if r1 != .unset {
+					return r1
+				}
+			}
+		}
+	}
 	shift := -exp
 	ax := scale_coord(a.xv, shift)!
 	ay := scale_coord(a.yv, shift)!

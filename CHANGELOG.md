@@ -5,6 +5,18 @@ Release timestamps live in Git tags and GitHub Releases.
 
 ## [Unreleased]
 
+- **`geometry` (`predicates.v`, `sweep.v`, `polygon.v`, `bounds.v`):**
+  - Tightened `incircle` Stage-A floating-point filter with a widened Shewchuk constant, per-term exact-zero-aware underflow allowances, a `2^-1068` subnormal rounding floor, and a bit-exact upward power-of-2 retry so subnormal degree-4 permanents (`~1e-78..1e-80`) fall back to exact arithmetic without regressing mixed-scale or tiny-determinant inputs.
+  - Hardened `sweep.v` exact crossing fallback paths (`sh_cmp_seg_point`, `bo_exact_cmp_crossing_coord`, `bo_exact_cmp_crossings_axis`, `bo_cmp_seg_at_event`) with direct horizontal/vertical comparisons and bit-exact upward power-of-2 normalization (`sweep_scale_exact`) for `0 < m < 1.0`, eliminating spurious `err_overflow` failures at `1e-45..1e-60` and `1e-130` while preserving mixed-scale and duplicate-horizontal crossings.
+  - Upgraded `Polygon2.signed_area()` to exact 0-heap compressed Shewchuk `Exp512` superaccumulation over 106-bit `two_diff` + FMA products with per-product `frexp`/`ldexp` normalization and a canonical permutation-invariant anchor (fixing >106-bit cancellation, wrong-sign thin triangles, extreme-aspect-ratio and mixed-magnitude concave polygons, `1e154` intermediate overflow, and `1e-200` positive-area underflow), aligned `Bounds2.area()`/`Bounds3.volume()` positive underflow rejection and `Polygon2.area()` unit-scale overflow with `err_overflow`, and replaced the underflow-prone dot product in `new_polygon2` backtracking detection with exact coordinate-sign comparison.
+- **`geometry.geo` (`geo/crs.v`):**
+  - Added fail-closed UTM inverse domain bounds in `utm_to_geodetic` matching the forward `geodetic_to_utm` domain (`|lat| < 89.9°`, `|dlon| <= 45°`, clamping only the `<= 1e-8°` 4th-order Krüger boundary roundoff) so out-of-domain easting/northing coordinates reject with `err_invalid_coords` (`181003`) and every accepted inverse point reprojects cleanly.
+  - Fixed `vincenty_inverse_core` convergence tolerance (`min(1e-13, 1e-12 * |lam|)`), recomputed distance intermediates at the final converged longitude, added colatitude-accurate `sin`/`cos` (`90 - |lat|`), exact `sin`/`cos` near `±90°` longitude, and cancellation-free reduced-latitude differencing `atan2((1-f)*sin(dlat), ...)` (eliminating near-pole `89.9°` and `90°`-longitude bearing jumps), and combined metric factors with `deg_to_rad` on tiny separations so subnormal `2^-1074°` distances remain non-zero.
+  - Aligned `initial_bearing_rad` with exact polar azimuths, cancellation-free spherical azimuth, normalized tangent-plane azimuth for sub-`1e-8°` mid-latitude / sub-`1e-11°` near-pole separations, degree-domain seam-safe differencing, and `+0.0` normalization.
+- **`geometry.spatial` (`spatial/rotation.v`):**
+  - Updated `quaternion_normalize` and `quaternion_from_axis_angle` to compute direct unscaled norms in `[1e-140, 1e140]` (preserving subnormal tiny-angle precision down to `2^-1074`), `math.frexp`/`math.ldexp` scaling outside that range (fixing `1e308` norm overflow and `sin(half)/n` underflow), and exact Shewchuk grow-expansion checking at the `1e-300` threshold.
+  - Delegated `Quaternion.rotate_vec3` through `Rotation.rotate_vec3` with per-row overflow and subnormal-product upward-scaling fallbacks (`rotate_row_safe`), preserving mixed-magnitude and subnormal vector components identically across quaternion and matrix paths.
+
 ## 0.3.0
 
 - **`geometry` (`RTree[T]` STR bulk loading — `rtree.v`):** preserved existing

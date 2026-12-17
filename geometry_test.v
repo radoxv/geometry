@@ -1698,3 +1698,585 @@ fn test_sweep_review_regressions() ! {
 	// Buffer capacity after doubling stays strictly bounded by 2 * K (vs O(N^3) = ~170,000)
 	assert pb.data.len <= expected_k * 2
 }
+
+fn test_hardening_incircle_stage_a_subnormal_and_sweep_scale() ! {
+	m := units.unit_meter()
+
+	// 1. incircle Stage-A must not misclassify exact cocircular points at ~1e-78..1e-80 where
+	//    degree-2 terms remain > 1e-290 while degree-4 permanent is subnormal (errbound underflows to 0).
+	inc_scales := [1e-78, 1e-79, 1e-80]!
+	for sc in inc_scales {
+		a := new_point2(0.0, 0.0, m)!
+		b := new_point2(3.0 * sc, 0.0, m)!
+		c := new_point2(3.0 * sc, 4.0 * sc, m)!
+		d := new_point2(0.0, 4.0 * sc, m)!
+		assert incircle(a, b, c, d)! == .on_boundary
+
+		p0 := new_point2(5.0 * sc, 0.0, m)!
+		p1 := new_point2(3.0 * sc, 4.0 * sc, m)!
+		p2 := new_point2(-3.0 * sc, 4.0 * sc, m)!
+		p3 := new_point2(-4.0 * sc, 3.0 * sc, m)!
+		s0 := new_point2(math.ldexp(p0.x(), 260), math.ldexp(p0.y(), 260), m)!
+		s1 := new_point2(math.ldexp(p1.x(), 260), math.ldexp(p1.y(), 260), m)!
+		s2 := new_point2(math.ldexp(p2.x(), 260), math.ldexp(p2.y(), 260), m)!
+		s3 := new_point2(math.ldexp(p3.x(), 260), math.ldexp(p3.y(), 260), m)!
+		assert incircle(p0, p1, p2, p3)! == incircle(s0, s1, s2, s3)!
+		// Strict interior and exterior points at the same scale must keep exact sign.
+		p_in := new_point2(0.0, 0.0, m)!
+		p_out := new_point2(6.0 * sc, 0.0, m)!
+		assert incircle(p0, p1, p2, p_in)! == .inside
+		assert incircle(p0, p1, p2, p_out)! == .outside
+	}
+	// Exact dyadic Pythagorean circle at 2^-260..2^-266 (~5.4e-79..8.4e-81): exact cocircularity.
+	dyadic_exps := [-260, -262, -264, -266]!
+	for de in dyadic_exps {
+		sc := math.ldexp(1.0, de)
+		p0 := new_point2(5.0 * sc, 0.0, m)!
+		p1 := new_point2(3.0 * sc, 4.0 * sc, m)!
+		p2 := new_point2(-3.0 * sc, 4.0 * sc, m)!
+		p3 := new_point2(-4.0 * sc, 3.0 * sc, m)!
+		assert incircle(p0, p1, p2, p3)! == .on_boundary
+	}
+	// Scale-invariance check across 2^260 power-of-2 scaling at non-dyadic 1e-79 multiples.
+	for k := 1; k < 20; k++ {
+		sc := 1e-79 * f64(k) * 0.37
+		p0 := new_point2(5.0 * sc, 0.0, m)!
+		p1 := new_point2(3.0 * sc, 4.0 * sc, m)!
+		p2 := new_point2(-4.0 * sc, 3.0 * sc, m)!
+		p3 := new_point2(-3.0 * sc, -4.0 * sc, m)!
+		s0 := new_point2(math.ldexp(p0.x(), 260), math.ldexp(p0.y(), 260), m)!
+		s1 := new_point2(math.ldexp(p1.x(), 260), math.ldexp(p1.y(), 260), m)!
+		s2 := new_point2(math.ldexp(p2.x(), 260), math.ldexp(p2.y(), 260), m)!
+		s3 := new_point2(math.ldexp(p3.x(), 260), math.ldexp(p3.y(), 260), m)!
+		assert incircle(p0, p1, p2, p3)! == incircle(s0, s1, s2, s3)!
+	}
+
+	// 2. Sweep-line exact crossing comparison must normalize coordinates unconditionally so
+	//    1e-45..1e-60 non-vertical crossings and 1e-130 vertical crossings never spuriously underflow.
+	sw_scales := [1e-45, 1e-48, 1e-60]!
+	mut sw_segs := []Segment2{len: 30}
+	defer {
+		unsafe { sw_segs.free() }
+	}
+	for sc in sw_scales {
+		sw_segs[0] = new_segment2(new_point2(0.1 * sc, 0.1 * sc, m)!, new_point2(0.9 * sc,
+			0.9 * sc, m)!)!
+		sw_segs[1] = new_segment2(new_point2(0.1 * sc, 0.9 * sc, m)!, new_point2(0.9 * sc,
+			0.1 * sc, m)!)!
+		sw_segs[2] = new_segment2(new_point2(0.1 * sc, 0.3 * sc, m)!, new_point2(0.9 * sc,
+			0.7 * sc, m)!)!
+		sw_segs[3] = new_segment2(new_point2(0.2 * sc, 0.1 * sc, m)!, new_point2(0.8 * sc,
+			0.9 * sc, m)!)!
+		sw_segs[4] = new_segment2(new_point2(0.1 * sc, 0.5 * sc, m)!, new_point2(0.9 * sc,
+			0.5 * sc, m)!)!
+		sw_segs[5] = new_segment2(new_point2(0.5 * sc, 0.1 * sc, m)!, new_point2(0.5 * sc,
+			0.9 * sc, m)!)!
+		for i := 0; i < 24; i++ {
+			off := f64(i + 2) * sc
+			sw_segs[6 + i] = new_segment2(new_point2(off, 0.1 * sc, m)!, new_point2(off + 0.3 * sc,
+				0.2 * sc, m)!)!
+		}
+		assert count_segment_intersections(sw_segs)! == 15
+	}
+	// Vertical crossing exact fallback at 1e-130 (previously skipped normalization because >= 1e-140).
+	sc_v := 1e-130
+	mut v_segs := []Segment2{len: 29}
+	defer {
+		unsafe { v_segs.free() }
+	}
+	v_segs[0] = new_segment2(new_point2(0.5 * sc_v, 0.1 * sc_v, m)!, new_point2(0.5 * sc_v,
+		0.9 * sc_v, m)!)!
+	v_segs[1] = new_segment2(new_point2(0.1 * sc_v, 0.2 * sc_v, m)!, new_point2(0.9 * sc_v,
+		0.8 * sc_v, m)!)!
+	v_segs[2] = new_segment2(new_point2(0.1 * sc_v, 0.5 * sc_v, m)!, new_point2(0.9 * sc_v,
+		0.5 * sc_v, m)!)!
+	v_segs[3] = new_segment2(new_point2(0.1 * sc_v, 0.8 * sc_v, m)!, new_point2(0.9 * sc_v,
+		0.2 * sc_v, m)!)!
+	v_segs[4] = new_segment2(new_point2(0.5 * sc_v, 0.5 * sc_v, m)!, new_point2(0.9 * sc_v,
+		0.6 * sc_v, m)!)!
+	for i := 0; i < 24; i++ {
+		off := f64(i + 2) * sc_v
+		v_segs[5 + i] = new_segment2(new_point2(off, 0.1 * sc_v, m)!, new_point2(off + 0.3 * sc_v,
+			0.2 * sc_v, m)!)!
+	}
+	assert count_segment_intersections(v_segs)! == 10
+
+	// 3. Polygon2.area() must return geometry.err_overflow (180009) when unit^2 scale overflows/underflows,
+	//    matching Bounds2.area() and OrientedBox2.area().
+	big_u := units.new_unit(units.Dimension{ length: 1 }, 1e200, 0.0)!
+	sq_big := [
+		new_point2(0.0, 0.0, big_u)!,
+		new_point2(1.0, 0.0, big_u)!,
+		new_point2(1.0, 1.0, big_u)!,
+		new_point2(0.0, 1.0, big_u)!,
+	]
+	defer {
+		unsafe { sq_big.free() }
+	}
+	mut poly_big := new_polygon2(sq_big)!
+	defer {
+		poly_big.destroy()
+	}
+	if _ := poly_big.area() {
+		assert false
+	} else {
+		expect_err_code(err, err_overflow)
+	}
+	tiny_u := units.new_unit(units.Dimension{ length: 1 }, 1e-200, 0.0)!
+	sq_tiny := [
+		new_point2(0.0, 0.0, tiny_u)!,
+		new_point2(1.0, 0.0, tiny_u)!,
+		new_point2(1.0, 1.0, tiny_u)!,
+		new_point2(0.0, 1.0, tiny_u)!,
+	]
+	defer {
+		unsafe { sq_tiny.free() }
+	}
+	mut poly_tiny := new_polygon2(sq_tiny)!
+	defer {
+		poly_tiny.destroy()
+	}
+	if _ := poly_tiny.area() {
+		assert false
+	} else {
+		expect_err_code(err, err_overflow)
+	}
+
+	// 4. Backtracking edge at 1e-200 scale must be rejected directly by the backtracking guard
+	//    without dot-product underflow to -0.0.
+	sc_bt := 1e-200
+	bt_pts := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(3.0 * sc_bt, 0.0, m)!,
+		new_point2(1.0 * sc_bt, 0.0, m)!,
+		new_point2(0.0, 2.0 * sc_bt, m)!,
+	]
+	defer {
+		unsafe { bt_pts.free() }
+	}
+	if mut p_bt := new_polygon2(bt_pts) {
+		p_bt.destroy()
+		assert false
+	} else {
+		assert err.msg() == 'polygon2 has backtracking edge'
+		expect_err_code(err, err_degenerate)
+	}
+
+	// 5. Mixed-scale orient2d & incircle must not regress into err_overflow when one term underflows.
+	assert orient2d(new_point2(1e-200, 1.0, m)!, new_point2(1.0, 1e-200, m)!, new_point2(0.0,
+		0.0, m)!)! == .clockwise
+	assert orient2d(new_point2(1.0, 1e-200, m)!, new_point2(1e-200, 1.0, m)!, new_point2(0.0,
+		0.0, m)!)! == .counter_clockwise
+	mix_tri := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(1.0, 1e-200, m)!,
+		new_point2(1e-200, 1.0, m)!,
+	]
+	defer {
+		unsafe { mix_tri.free() }
+	}
+	mut p_mix := new_polygon2(mix_tri)!
+	p_mix.destroy()
+
+	assert incircle(new_point2(1.0, 1e-150, m)!, new_point2(0.0, 1.0, m)!, new_point2(-1.0, 0.0,
+		m)!, new_point2(0.0, 0.0, m)!)! == .inside
+	assert incircle(new_point2(1.0, 0.0, m)!, new_point2(0.0, 1.0, m)!, new_point2(-1.0, 0.0, m)!,
+		new_point2(1e-150, 0.0, m)!)! == .inside
+	assert incircle(new_point2(1.0, 0.0, m)!, new_point2(0.0, 1.0, m)!, new_point2(-1.0, 0.0, m)!,
+		new_point2(0.0, 1e-200, m)!)! == .inside
+	assert incircle(new_point2(1.0, 0.0, m)!, new_point2(0.0, 1.0, m)!, new_point2(-1.0, 0.0, m)!,
+		new_point2(math.ldexp(1.0, -1074), 0.0, m)!)! == .inside
+	assert incircle(new_point2(1.0, 0.0, m)!, new_point2(0.0, 1.0, m)!, new_point2(-1.0, 0.0, m)!,
+		new_point2(2.0, 1e-160, m)!)! == .outside
+	assert incircle(new_point2(1e-200, 1.0, m)!, new_point2(-1.0, 0.0, m)!, new_point2(0.0, -1.0,
+		m)!, new_point2(0.0, 0.0, m)!)! == .inside
+	// Zero-rounded lift and huge-lift Stage-A cases must remain decidable without err_overflow.
+	assert incircle(new_point2(0.0, 0.0, m)!, new_point2(1.0, 0.0, m)!, new_point2(0.0, 1.0, m)!,
+		new_point2(1e-200, 0.0, m)!)! == .inside
+	assert incircle(new_point2(1e-170, 0.0, m)!, new_point2(0.0, 1.0, m)!, new_point2(-1.0, 0.0,
+		m)!, new_point2(0.0, 0.0, m)!)! == .inside
+	assert incircle(new_point2(0.0, 1e-170, m)!, new_point2(0.0, 1.0, m)!, new_point2(-1.0, 0.0,
+		m)!, new_point2(0.0, 0.0, m)!)! == .outside
+	assert incircle(new_point2(1e-200, 0.0, m)!, new_point2(0.0, 1e100, m)!, new_point2(-1e100,
+		0.0, m)!, new_point2(0.0, 0.0, m)!)! == .inside
+	assert incircle(new_point2(1e154, 0.0, m)!, new_point2(-1e154, 0.0, m)!, new_point2(0.5,
+		1e-155, m)!, new_point2(0.0, 0.0, m)!)! == .inside
+	// Exact-zero cross product with large lift (Adv HIGH #3) and tiny-permanent normal Stage-A (Rev MEDIUM-1).
+	x300 := math.ldexp(1.0, 300)
+	t_m300 := math.ldexp(1.0, -300)
+	assert incircle(new_point2(x300, 0.0, m)!, new_point2(0.0, t_m300, m)!, new_point2(0.0,
+		2.0 * t_m300, m)!, new_point2(0.0, 0.0, m)!)! == .outside
+	assert incircle(new_point2(2e-150, -3.5e-73, m)!, new_point2(2e-150, 1e-150, m)!, new_point2(3e-150,
+		1.5e-73, m)!, new_point2(1.5e-73, 5e-74, m)!)! == .inside
+	assert incircle(new_point2(3e-120, 2.5e-40, m)!, new_point2(0.0, 3e-120, m)!, new_point2(0.0,
+		1e-120, m)!, new_point2(3e-120, 2e-120, m)!)! == .inside
+	// Upward-scaled Stage-A retry recovers tiny mixed-scale determinants without overflowing lifts.
+	t_m457 := math.ldexp(1.0, -457)
+	assert incircle(new_point2(x300, 0.0, m)!, new_point2(0.0, t_m457, m)!, new_point2(0.0,
+		2.0 * t_m457, m)!, new_point2(0.0, 0.0, m)!)! == .outside
+	x384 := math.ldexp(1.0, 384)
+	t_m480 := math.ldexp(1.0, -480)
+	u_m480 := t_m480 * (1.0 + math.ldexp(1.0, -14))
+	assert incircle(new_point2(x384, 0.0, m)!, new_point2(0.0, t_m480, m)!, new_point2(0.0, u_m480,
+		m)!, new_point2(0.0, 0.0, m)!)! == .outside
+
+	// 6. Mixed-scale vertical sweep crossings (t = 1e-290 vs x = 8, and t = 1e-300 horizontal) must not underflow.
+	t290 := 1e-290
+	mut mix_sw := []Segment2{len: 25}
+	defer {
+		unsafe { mix_sw.free() }
+	}
+	mix_sw[0] = new_segment2(new_point2(t290, -2.0, m)!, new_point2(t290, 2.0, m)!)!
+	mix_sw[1] = new_segment2(new_point2(-8.0, 0.0, m)!, new_point2(8.0, 0.0, m)!)!
+	mix_sw[2] = new_segment2(new_point2(-8.0, 1.0, m)!, new_point2(8.0, 1.0, m)!)!
+	for i := 0; i < 22; i++ {
+		ox := 12.0 + f64(i) * 2.0
+		mix_sw[3 + i] = new_segment2(new_point2(ox, 0.0, m)!, new_point2(ox + 1.0, 1.0, m)!)!
+	}
+	assert count_segment_intersections(mix_sw)! == 2
+	mut mix_dst := []SegmentPairIntersection{len: 2}
+	defer {
+		unsafe { mix_dst.free() }
+	}
+	assert find_segment_intersections_into(mix_sw, mut mix_dst)! == 2
+	assert mix_dst[0].index_a() == 0 && mix_dst[0].index_b() == 1
+	assert mix_dst[1].index_a() == 0 && mix_dst[1].index_b() == 2
+
+	t300 := 1e-300
+	y_h := 0.125
+	mut mix_vh := []Segment2{len: 25}
+	defer {
+		unsafe { mix_vh.free() }
+	}
+	mix_vh[0] = new_segment2(new_point2(t300, math.nextafter(y_h, 0.0), m)!, new_point2(t300,
+		0.25, m)!)!
+	mix_vh[1] = new_segment2(new_point2(-0.25, y_h, m)!, new_point2(0.25, y_h, m)!)!
+	for i := 0; i < 23; i++ {
+		ox := 12.0 + f64(i) * 2.0
+		mix_vh[2 + i] = new_segment2(new_point2(ox, 0.0, m)!, new_point2(ox + 1.0, 1.0, m)!)!
+	}
+	assert count_segment_intersections(mix_vh)! == 1
+	mut vh_dst := []SegmentPairIntersection{len: 1}
+	defer {
+		unsafe { vh_dst.free() }
+	}
+	assert find_segment_intersections_into(mix_vh, mut vh_dst)! == 1
+	assert vh_dst[0].index_a() == 0 && vh_dst[0].index_b() == 1
+
+	// Duplicate horizontal segments crossing vertical at t = 1e-300 must report all 3 pairs.
+	mut dup_vh := []Segment2{len: 25}
+	defer {
+		unsafe { dup_vh.free() }
+	}
+	dup_vh[0] = new_segment2(new_point2(t300, 0.0, m)!, new_point2(t300, 0.25, m)!)!
+	dup_vh[1] = new_segment2(new_point2(-0.25, y_h, m)!, new_point2(0.25, y_h, m)!)!
+	dup_vh[2] = new_segment2(new_point2(-0.25, y_h, m)!, new_point2(0.25, y_h, m)!)!
+	for i := 0; i < 22; i++ {
+		ox := 12.0 + f64(i) * 2.0
+		dup_vh[3 + i] = new_segment2(new_point2(ox, 0.0, m)!, new_point2(ox + 1.0, 1.0, m)!)!
+	}
+	assert count_segment_intersections(dup_vh)! == 3
+	mut dup_dst := []SegmentPairIntersection{len: 3}
+	defer {
+		unsafe { dup_dst.free() }
+	}
+	assert find_segment_intersections_into(dup_vh, mut dup_dst)! == 3
+	assert dup_dst[0].index_a() == 0 && dup_dst[0].index_b() == 1
+	assert dup_dst[1].index_a() == 0 && dup_dst[1].index_b() == 2
+	assert dup_dst[2].index_a() == 1 && dup_dst[2].index_b() == 2
+
+	// 7. Polygon2.signed_area() 106-bit two_diff accuracy, per-product scaling, 1e154 non-overflow, and underflow.
+	// Concave polygon with extreme intra-axis mixed scales (X = 2^510, t = 2^-563): exact area = 3 * 2^-54.
+	x510 := math.ldexp(1.0, 510)
+	t563 := math.ldexp(1.0, -563)
+	conc_ccw := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(x510, 0.0, m)!,
+		new_point2(t563, 2.0 * t563, m)!,
+		new_point2(0.0, x510, m)!,
+	]
+	defer {
+		unsafe { conc_ccw.free() }
+	}
+	mut p_conc := new_polygon2(conc_ccw)!
+	defer {
+		p_conc.destroy()
+	}
+	expected_conc := 3.0 * math.ldexp(1.0, -54)
+	assert p_conc.winding()! == .counter_clockwise
+	assert p_conc.signed_area()! == expected_conc
+	conc_rot := [conc_ccw[1], conc_ccw[2], conc_ccw[3], conc_ccw[0]]
+	defer {
+		unsafe { conc_rot.free() }
+	}
+	mut p_conc_rot := new_polygon2(conc_rot)!
+	defer {
+		p_conc_rot.destroy()
+	}
+	assert p_conc_rot.signed_area()! == expected_conc
+	conc_cw := [conc_ccw[0], conc_ccw[3], conc_ccw[2], conc_ccw[1]]
+	defer {
+		unsafe { conc_cw.free() }
+	}
+	mut p_conc_cw := new_polygon2(conc_cw)!
+	defer {
+		p_conc_cw.destroy()
+	}
+	assert p_conc_cw.winding()! == .clockwise && p_conc_cw.signed_area()! == -expected_conc
+	// Heavy >106-bit cancellation polygon (H = 2^54): exact Exp512 superaccumulator preserves -0.875
+	// bit-identically across all 4 cyclic permutations and negates exactly under winding reversal.
+	h54 := math.ldexp(1.0, 54)
+	inv_h54 := math.ldexp(1.0, -54)
+	canc_pts := [
+		new_point2(0.0, h54, m)!,
+		new_point2(h54 + 4.0, 2.0 * h54, m)!,
+		new_point2(inv_h54, h54, m)!,
+		new_point2(0.0, 0.25 * h54, m)!,
+	]
+	defer {
+		unsafe { canc_pts.free() }
+	}
+	mut canc_rot := []Point2{len: 4}
+	defer {
+		unsafe { canc_rot.free() }
+	}
+	for shift := 0; shift < 4; shift++ {
+		for k := 0; k < 4; k++ {
+			canc_rot[k] = canc_pts[(shift + k) & 3]
+		}
+		mut p_cr := new_polygon2(canc_rot)!
+		sa_cr := p_cr.signed_area()!
+		p_cr.destroy()
+		assert sa_cr == -0.875
+	}
+	canc_rev := [canc_pts[0], canc_pts[3], canc_pts[2], canc_pts[1]]
+	defer {
+		unsafe { canc_rev.free() }
+	}
+	mut p_crev := new_polygon2(canc_rev)!
+	defer {
+		p_crev.destroy()
+	}
+	assert p_crev.signed_area()! == 0.875
+	// Extreme exact-normal 961-bit cancellation (H = 2^481): exact area -0.875 with zero precision loss.
+	h481 := math.ldexp(1.0, 481)
+	inv_h481 := math.ldexp(1.0, -481)
+	canc481 := [
+		new_point2(0.0, h481, m)!,
+		new_point2(h481, 2.0 * h481, m)!,
+		new_point2(inv_h481, h481, m)!,
+		new_point2(0.0, 0.25 * h481, m)!,
+	]
+	defer {
+		unsafe { canc481.free() }
+	}
+	mut p_c481 := new_polygon2(canc481)!
+	defer {
+		p_c481.destroy()
+	}
+	assert p_c481.signed_area()! == -0.875
+	// Extreme 1100-bit cancellation (H = 2^500, T = 2^-600): reserving +900 headroom preserves exact -0.875 * 2^-100.
+	h500 := math.ldexp(1.0, 500)
+	t_m600 := math.ldexp(1.0, -600)
+	canc500 := [
+		new_point2(0.0, h500, m)!,
+		new_point2(h500, 2.0 * h500, m)!,
+		new_point2(t_m600, h500, m)!,
+		new_point2(0.0, 0.25 * h500, m)!,
+	]
+	defer {
+		unsafe { canc500.free() }
+	}
+	mut p_c500 := new_polygon2(canc500)!
+	defer {
+		p_c500.destroy()
+	}
+	assert p_c500.signed_area()! == -0.875 * math.ldexp(1.0, -100)
+	// Near-subnormal residual retry (max_prod_exp = -899): unscaled path detects residual loss and retries with +900 headroom.
+	h_m450 := (1.0 + math.ldexp(1.0, -52)) * math.ldexp(1.0, -450)
+	t_m530 := (1.0 + math.ldexp(1.0, -52)) * math.ldexp(1.0, -530)
+	canc_m450 := [
+		new_point2(0.0, h_m450, m)!,
+		new_point2(h_m450, 2.0 * h_m450, m)!,
+		new_point2(t_m530, h_m450, m)!,
+		new_point2(0.0, 0.25 * h_m450, m)!,
+	]
+	defer {
+		unsafe { canc_m450.free() }
+	}
+	mut p_cm450 := new_polygon2(canc_m450)!
+	defer {
+		p_cm450.destroy()
+	}
+	expected_m450 := -0.875 * ((1.0 + math.ldexp(1.0, -51)) * math.ldexp(1.0, -980))
+	assert p_cm450.signed_area()! == expected_m450
+	// Subnormal area right triangles: exact midpoint breaks upward to 2^-1074, and non-midpoint stays 2^-1074.
+	leg_a := (1.0 + math.ldexp(1.0, -52)) * math.ldexp(1.0, -537)
+	leg_b := (1.0 - math.ldexp(1.0, -53)) * math.ldexp(1.0, -537)
+	sub_tri := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(leg_a, 0.0, m)!,
+		new_point2(0.0, leg_b, m)!,
+	]
+	defer {
+		unsafe { sub_tri.free() }
+	}
+	mut p_sub := new_polygon2(sub_tri)!
+	defer {
+		p_sub.destroy()
+	}
+	assert p_sub.signed_area()! == math.ldexp(1.0, -1074)
+	leg_a2 := (1.0 + math.ldexp(1.0, -51)) * math.ldexp(1.0, -537)
+	leg_b2 := (1.0 - math.ldexp(1.0, -52)) * math.ldexp(1.0, -537)
+	sub_tri2 := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(leg_a2, 0.0, m)!,
+		new_point2(0.0, leg_b2, m)!,
+	]
+	defer {
+		unsafe { sub_tri2.free() }
+	}
+	mut p_sub2 := new_polygon2(sub_tri2)!
+	defer {
+		p_sub2.destroy()
+	}
+	assert p_sub2.signed_area()! == math.ldexp(1.0, -1074)
+	// Non-midpoint subnormal triangle must round to exact nearest subnormal (0 ULP error).
+	rev_sub := [
+		new_point2(5.8467516534794826e-155, 8.413292088762238e-155, m)!,
+		new_point2(3.77046475400387e-155, -6.146872977243114e-155, m)!,
+		new_point2(-9.517078428121973e-156, 2.308096158395334e-155, m)!,
+	]
+	defer {
+		unsafe { rev_sub.free() }
+	}
+	mut p_rsub := new_polygon2(rev_sub)!
+	defer {
+		p_rsub.destroy()
+	}
+	assert p_rsub.signed_area()! == -4.31552770658029e-309
+	x600 := math.ldexp(1.0, 600)
+	y473 := math.ldexp(1.0, -473)
+	aniso_ccw := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(x600, y473, m)!,
+		new_point2(1.25 * x600, 1.375 * y473, m)!,
+	]
+	defer {
+		unsafe { aniso_ccw.free() }
+	}
+	mut p_aniso := new_polygon2(aniso_ccw)!
+	defer {
+		p_aniso.destroy()
+	}
+	expected_aniso := math.ldexp(1.0, 123)
+	assert p_aniso.winding()! == .counter_clockwise
+	assert p_aniso.signed_area()! == expected_aniso
+	aniso_rot := [aniso_ccw[1], aniso_ccw[2], aniso_ccw[0]]
+	defer {
+		unsafe { aniso_rot.free() }
+	}
+	mut p_aniso_rot := new_polygon2(aniso_rot)!
+	defer {
+		p_aniso_rot.destroy()
+	}
+	assert p_aniso_rot.signed_area()! == expected_aniso
+	aniso_cw := [aniso_ccw[0], aniso_ccw[2], aniso_ccw[1]]
+	defer {
+		unsafe { aniso_cw.free() }
+	}
+	mut p_aniso_cw := new_polygon2(aniso_cw)!
+	defer {
+		p_aniso_cw.destroy()
+	}
+	assert p_aniso_cw.winding()! == .clockwise && p_aniso_cw.signed_area()! == -expected_aniso
+	u55 := math.ldexp(1.0, -55)
+	thin_ccw := [
+		new_point2(1.0, 1.0, m)!,
+		new_point2(u55, 3.0 * u55, m)!,
+		new_point2(5.0 * u55, 6.0 * u55, m)!,
+	]
+	defer {
+		unsafe { thin_ccw.free() }
+	}
+	mut p_thin := new_polygon2(thin_ccw)!
+	defer {
+		p_thin.destroy()
+	}
+	assert p_thin.winding()! == .counter_clockwise
+	sa_thin := p_thin.signed_area()!
+	expected_thin := 0.5 * (u55 - 9.0 * u55 * u55)
+	assert sa_thin > 0.0 && math.abs(sa_thin - expected_thin) <= 1e-32
+	thin_rot := [thin_ccw[1], thin_ccw[2], thin_ccw[0]]
+	defer {
+		unsafe { thin_rot.free() }
+	}
+	mut p_thin_rot := new_polygon2(thin_rot)!
+	defer {
+		p_thin_rot.destroy()
+	}
+	assert math.abs(p_thin_rot.signed_area()! - sa_thin) <= 1e-32
+	thin_cw := [thin_ccw[0], thin_ccw[2], thin_ccw[1]]
+	defer {
+		unsafe { thin_cw.free() }
+	}
+	mut p_thin_cw := new_polygon2(thin_cw)!
+	defer {
+		p_thin_cw.destroy()
+	}
+	assert p_thin_cw.winding()! == .clockwise && math.abs(p_thin_cw.signed_area()! + sa_thin) <= 1e-32
+
+	// Square of side 1e154 has representable area 1e308 (must not overflow intermediate 2*area).
+	s154 := 1e154
+	sq154 := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(s154, 0.0, m)!,
+		new_point2(s154, s154, m)!,
+		new_point2(0.0, s154, m)!,
+	]
+	defer {
+		unsafe { sq154.free() }
+	}
+	mut p154 := new_polygon2(sq154)!
+	defer {
+		p154.destroy()
+	}
+	sa154 := p154.signed_area()!
+	assert math.is_finite(sa154) && math.abs(sa154 - 1e308) <= 1e294
+
+	// Square of side 1e-200 has unrepresentable positive area 1e-400 -> fail closed with err_overflow.
+	s200 := 1e-200
+	sq200 := [
+		new_point2(0.0, 0.0, m)!,
+		new_point2(s200, 0.0, m)!,
+		new_point2(s200, s200, m)!,
+		new_point2(0.0, s200, m)!,
+	]
+	defer {
+		unsafe { sq200.free() }
+	}
+	mut p200 := new_polygon2(sq200)!
+	defer {
+		p200.destroy()
+	}
+	if _ := p200.signed_area() {
+		assert false
+	} else {
+		expect_err_code(err, err_overflow)
+	}
+	b2_u := new_bounds2(0.0, 0.0, s200, s200, m)!
+	if _ := b2_u.area() {
+		assert false
+	} else {
+		expect_err_code(err, err_overflow)
+	}
+	b3_u := new_bounds3(0.0, 0.0, 0.0, s200, s200, s200, m)!
+	if _ := b3_u.volume() {
+		assert false
+	} else {
+		expect_err_code(err, err_overflow)
+	}
+	// Degenerate zero-thickness boxes still have exact 0.0 area/volume.
+	assert new_bounds2(0.0, 0.0, 0.0, s200, m)!.area()!.value() == 0.0
+	assert new_bounds3(0.0, 0.0, 0.0, 0.0, s200, s200, m)!.volume()!.value() == 0.0
+}
