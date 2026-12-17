@@ -10,7 +10,7 @@ fn expect_err_code(err IError, expected int) {
 }
 
 fn test_geometry_version_parity() {
-	assert version == '0.3.0'
+	assert version == '0.3.1'
 }
 
 fn test_point2_and_point3_ops() ! {
