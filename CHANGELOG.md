@@ -3,8 +3,7 @@
 All notable changes to `radoxv/geometry` are documented in this file.
 Release timestamps live in Git tags and GitHub Releases.
 
-## [Unreleased]
-
+## 0.3.1
 - **`geometry` (`predicates.v`, `sweep.v`, `polygon.v`, `bounds.v`):**
   - Tightened `incircle` Stage-A floating-point filter with a widened Shewchuk constant, per-term exact-zero-aware underflow allowances, a `2^-1068` subnormal rounding floor, and a bit-exact upward power-of-2 retry so subnormal degree-4 permanents (`~1e-78..1e-80`) fall back to exact arithmetic without regressing mixed-scale or tiny-determinant inputs.
   - Hardened `sweep.v` exact crossing fallback paths (`sh_cmp_seg_point`, `bo_exact_cmp_crossing_coord`, `bo_exact_cmp_crossings_axis`, `bo_cmp_seg_at_event`) with direct horizontal/vertical comparisons and bit-exact upward power-of-2 normalization (`sweep_scale_exact`) for `0 < m < 1.0`, eliminating spurious `err_overflow` failures at `1e-45..1e-60` and `1e-130` while preserving mixed-scale and duplicate-horizontal crossings.

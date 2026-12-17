@@ -24,7 +24,7 @@ explicit unit conversion.
 ## Public API Summary
 
 ### Primitives (`geometry.v`, `bounds.v`)
-- `pub const version = '0.3.0'`
+- `pub const version = '0.3.1'`
 - `Point2` (0-heap value): `new_point2(x, y, unit) !Point2`, `is_valid()`,
   `x()`, `y()`, `unit()`, `convert(target) !Point2`,
   `distance(other) !units.Quantity` (overflow/underflow-safe `math.hypot`).

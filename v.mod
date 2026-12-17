@@ -1,7 +1,7 @@
 Module {
 	name: 'geometry'
 	description: 'Explicit-unit 2D/3D computational geometry, Shewchuk exact predicates, spatial hashing & R-tree indexes, WGS 84 CRS/GeoJSON GIS, and SO(3)/SE(3) rigid pose transforms for V'
-	version: '0.3.0'
+	version: '0.3.1'
 	license: 'MIT'
 	author: 'Lukasz Radkiewicz'
 	repo_url: 'https://github.com/radoxv/geometry'
