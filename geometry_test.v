@@ -2280,3 +2280,88 @@ fn test_hardening_incircle_stage_a_subnormal_and_sweep_scale() ! {
 	assert new_bounds2(0.0, 0.0, 0.0, s200, m)!.area()!.value() == 0.0
 	assert new_bounds3(0.0, 0.0, 0.0, 0.0, s200, s200, m)!.volume()!.value() == 0.0
 }
+
+struct GeometryTsanArg {
+	worker_id int
+mut:
+	ok bool
+}
+
+fn geometry_tsan_worker(raw voidptr) bool {
+	mut arg := unsafe { &GeometryTsanArg(raw) }
+	m := units.unit_meter()
+	shift := f64(arg.worker_id + 1)
+	for i := 0; i < 32; i++ {
+		k := f64(i + 1)
+		a := new_point2(shift, 0.0, m) or {
+			errors.destroy_error(err)
+			return false
+		}
+		b := new_point2(shift + 3.0 * k, 0.0, m) or {
+			errors.destroy_error(err)
+			return false
+		}
+		c := new_point2(shift + 3.0 * k, 4.0 * k, m) or {
+			errors.destroy_error(err)
+			return false
+		}
+		d := new_point2(shift, 4.0 * k, m) or {
+			errors.destroy_error(err)
+			return false
+		}
+		ori := orient2d(a, b, c) or {
+			errors.destroy_error(err)
+			return false
+		}
+		if ori != .counter_clockwise {
+			return false
+		}
+		mut verts := []Point2{len: 4, cap: 4}
+		verts[0] = a
+		verts[1] = b
+		verts[2] = c
+		verts[3] = d
+		mut poly := new_polygon2(verts) or {
+			unsafe { verts.free() }
+			errors.destroy_error(err)
+			return false
+		}
+		unsafe { verts.free() }
+		area := poly.signed_area() or {
+			poly.destroy()
+			errors.destroy_error(err)
+			return false
+		}
+		poly.destroy()
+		if math.abs(area - 12.0 * k * k) > 1e-9 {
+			return false
+		}
+	}
+	arg.ok = true
+	return true
+}
+
+fn test_concurrent_predicates_and_polygons_tsan() {
+	worker_count := 4
+	mut args := []GeometryTsanArg{len: worker_count, cap: worker_count, init: GeometryTsanArg{
+		worker_id: index
+	}}
+	defer {
+		unsafe { args.free() }
+	}
+	mut threads := []thread bool{cap: worker_count}
+	for i := 0; i < worker_count; i++ {
+		threads << spawn geometry_tsan_worker(voidptr(unsafe { &args[i] }))
+	}
+	mut results := threads.wait()
+	defer {
+		unsafe {
+			threads.free()
+			results.free()
+		}
+	}
+	assert results.len == worker_count
+	for i := 0; i < worker_count; i++ {
+		assert results[i] && args[i].ok
+	}
+}

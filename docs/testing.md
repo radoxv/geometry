@@ -61,3 +61,8 @@ Run `export V_C_ERROR_BUG_REPORT_DISABLED=1` and then:
 Opt-in test-adequacy replay: `make countergreen` requires external
 `COUNTERGREEN_DIR` and `COUNTERGREEN_CONFIG` outside the candidate checkout
 (never part of `make check` or a push blocker).
+
+## ThreadSanitizer (`make tsan` / `make check-ci`)
+
+- `make tsan` compiles and executes `geometry_test.v geo/geo_test.v spatial/spatial_test.v` under `-gc none -cc gcc -fsanitize=thread` (with `setarch "$(uname -m)" -R` and `TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1`) exercising concurrent `spawn` workers with `0` data races.
+- `make check-ci` runs `make check` followed by `make tsan` (matching Linux CI `run_tsan: true`).
