@@ -3,6 +3,10 @@
 All notable changes to `radoxv/geometry` are documented in this file.
 Release timestamps live in Git tags and GitHub Releases.
 
+## [Unreleased]
+
+- **CI & Concurrency (`geometry_test.v`, `Makefile`, `.github/workflows/ci.yml`, `docs/testing.md`, `README.md`):** add multi-threaded `spawn` ThreadSanitizer tests under `-gc none`, add `make tsan` and `make check-ci`, and enable `run_tsan: true` in CI.
+
 ## 0.3.1
 - **`geometry` (`predicates.v`, `sweep.v`, `polygon.v`, `bounds.v`):**
   - Tightened `incircle` Stage-A floating-point filter with a widened Shewchuk constant, per-term exact-zero-aware underflow allowances, a `2^-1068` subnormal rounding floor, and a bit-exact upward power-of-2 retry so subnormal degree-4 permanents (`~1e-78..1e-80`) fall back to exact arithmetic without regressing mixed-scale or tiny-determinant inputs.

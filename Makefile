@@ -18,7 +18,7 @@ FMT_TARGETS := $(wildcard *.v) $(MODULE_DIRS) examples
 VMOD_ROOT := $(CURDIR)/.build/vmodules
 VMODULES_PATH := $(VMOD_ROOT):$(shell dirname '$(CURDIR)'):$(HOME)/.vmodules
 
-.PHONY: vmod-shim check check-imports check-docs ext-probe test fmt vet lsan lint drift-check drift-gate bridge-provenance countergreen package clean
+.PHONY: vmod-shim check check-imports check-docs ext-probe test fmt vet lsan tsan check-ci lint drift-check drift-gate bridge-provenance countergreen package clean
 
 vmod-shim:
 	@mkdir -p '$(VMOD_ROOT)'
@@ -65,6 +65,19 @@ lsan: vmod-shim
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "$$out" >/dev/null; \
 	done
 
+
+TSAN_TESTS := geometry_test.v geo/geo_test.v spatial/spatial_test.v
+
+tsan: vmod-shim
+	@mkdir -p .build/tsan
+	@for f in $(TSAN_TESTS); do \
+		slug="$${f%.v}"; \
+		out=".build/tsan/$${slug//\//_}"; \
+		echo "[tsan] $$f"; \
+		VMODULES='$(VMODULES_PATH)' '$(V)' -nocache -skip-running -gc none -cc gcc -cflags '-O1 -g -fno-omit-frame-pointer -fsanitize=thread' -o "$$out" "$$f"; \
+		TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 setarch "$$(uname -m)" -R "$$out"; \
+	done
+
 # Verify an external VMODULES consumer can import and run geometry, geometry.geo,
 # and geometry.spatial alongside lower layers under both GC default and -gc none.
 ext-probe: vmod-shim
@@ -99,6 +112,8 @@ bridge-provenance:
 	sha256sum -c --quiet tools/drift/bridges/drift_v/PROVENANCE.sha256
 
 check: check-imports check-docs ext-probe fmt vet test lsan lint bridge-provenance drift-check drift-gate
+
+check-ci: check tsan
 
 countergreen: export CG_DIR_INPUT := $(COUNTERGREEN_DIR)
 countergreen: export CG_CONFIG_INPUT := $(COUNTERGREEN_CONFIG)

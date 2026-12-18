@@ -133,6 +133,8 @@ make fmt               # check V formatting
 make vet               # reject v vet diagnostics across native production, test, and example files
 make test              # run all 6 native unit/law suites + example (GC default)
 make lsan              # run native suites + example under -gc none + ASan/LSan/UBSan
+make tsan              # run concurrent suites under -gc none + GCC ThreadSanitizer
+make check-ci          # full local verification gate + ThreadSanitizer
 make lint              # run vlint against vlint.toml
 make bridge-provenance # verify SHA-256 digests of vendored tools/drift/bridges/drift_v
 make drift-check       # validate .drift/ config, profile, and 3 contracts
