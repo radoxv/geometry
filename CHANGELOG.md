@@ -5,6 +5,8 @@ Release timestamps live in Git tags and GitHub Releases.
 
 ## [Unreleased]
 
+## 0.3.2
+
 - Avoid segment staging on small intersection searches; update vlint, DRIFT, and shared workflows.
 
 - **Tooling (`vlint.toml`):** enable `vlint 0.3.6` rules `mem-spawn-stack-addr-leak = "error"` (`vlang/v#35004`) and `mem-uninit-voidptr-hazard = "warn"` (76/76 rules).
