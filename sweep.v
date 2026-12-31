@@ -2269,26 +2269,29 @@ pub fn find_segment_intersections_into(segments []Segment2, mut dst []SegmentPai
 	if n < 2 {
 		return 0
 	}
-	mut segs := []SweepSeg{len: n}
-	defer {
-		unsafe { segs.free() }
-	}
-	for i := 0; i < n; i++ {
-		segs[i] = make_sweep_seg(segments[i], i)
-	}
 	mut pairs := new_pair_buf(n)
 	defer {
 		pairs.destroy()
 	}
 	if n <= 24 {
 		for i := 0; i < n; i++ {
+			sa := make_sweep_seg(segments[i], i)
 			for j := i + 1; j < n; j++ {
-				if segs_intersect_raw(segs[i], segs[j])! != 0 {
+				sb := make_sweep_seg(segments[j], j)
+				if segs_intersect_raw(sa, sb)! != 0 {
 					pairs.push(i, j)!
 				}
 			}
 		}
 	} else {
+		// vlint:allow(mem-into-direct-alloc): The fallible sweep needs one normalized record per input; dst holds results, not sweep entries, and must stay untouched on failure.
+		mut segs := []SweepSeg{len: n}
+		defer {
+			unsafe { segs.free() }
+		}
+		for i := 0; i < n; i++ {
+			segs[i] = make_sweep_seg(segments[i], i)
+		}
 		bentley_ottmann_pairs(segs, mut pairs)!
 	}
 	if dst.len < pairs.len {

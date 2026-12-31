@@ -74,21 +74,33 @@ fn test_frame_id_validation_and_name_into() ! {
 	}
 
 	// name_into exact fit and undersized atomic rejection.
-	mut exact_dst := []u8{len: f_sym.len()}
-	defer {
-		unsafe { exact_dst.free() }
+	mut exact_buf := [23]u8{}
+	mut exact_dst := unsafe {
+		[]u8(array{
+			data:         voidptr(exact_buf)
+			len:          exact_buf.len
+			cap:          exact_buf.len
+			element_size: 1
+			flags:        .nofree | .nogrow
+		})
 	}
 	n := f_sym.name_into(mut exact_dst)!
 	assert n == f_sym.len()
-	exact_s := exact_dst.bytestr()
-	defer {
-		unsafe { exact_s.free() }
+	expected := 'robot-1/arm_link:0.base'
+	assert n == expected.len
+	for i, b in exact_dst {
+		assert b == expected[i]
 	}
-	assert exact_s == 'robot-1/arm_link:0.base'
 
-	mut small_dst := []u8{len: 5, init: u8(0x5a)}
-	defer {
-		unsafe { small_dst.free() }
+	mut small_buf := [u8(0x5a), 0x5a, 0x5a, 0x5a, 0x5a]!
+	mut small_dst := unsafe {
+		[]u8(array{
+			data:         voidptr(small_buf)
+			len:          small_buf.len
+			cap:          small_buf.len
+			element_size: 1
+			flags:        .nofree | .nogrow
+		})
 	}
 	if _ := f_sym.name_into(mut small_dst) {
 		assert false
