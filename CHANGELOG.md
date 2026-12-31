@@ -5,6 +5,8 @@ Release timestamps live in Git tags and GitHub Releases.
 
 ## [Unreleased]
 
+- Add a fail-closed Linux CI gate requiring 65% line coverage per executable library source file.
+
 ## 0.3.2
 
 - Avoid segment staging on small intersection searches; update vlint, DRIFT, and shared workflows.
